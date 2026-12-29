@@ -8,3 +8,7 @@ manifest.json
 __pycache__/
 *.pyc
 .DS_Store
+
+# Packaging build outputs (assembled on demand, never committed)
+app/SentinelWall.app/
+app/windows/staging/

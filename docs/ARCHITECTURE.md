@@ -3,7 +3,7 @@
 **Unified Threat Management**
 
 **Project Manager:** Tope Badejo
-**Version:** 1.0 — December 28, 2026
+**Version:** 1.1 — December 29, 2026 (§6 packaging layer added)
 
 ## 1. System Overview
 
@@ -111,7 +111,62 @@ console. Policies persist as JSON. Feed files and their fetch status
 persist as files with real timestamps; a feed reports "current" only
 after a fetch has actually succeeded.
 
-## 5. Honest Limits
+## 6. Packaging Layer (DEC-05)
+
+Owner decision DEC-05 (December 29, 2026) added a packaging layer
+around the unchanged Wave 1 engine: SentinelWall is distributed and
+used as an application, not as a set of Terminal commands. The layer
+has four parts.
+
+**Bundle.** `app/build_app.sh` assembles `SentinelWall.app` from a
+committed template (`app/template/`: `Info.plist` with bundle
+identifier `com.topebadejo.sentinelwall`, and the `Contents/MacOS`
+launcher) plus the repository source — `sentinelwall/` and `console/`
+copied into `Contents/Resources`. No binaries are built or committed;
+the bundle is a folder of text assembled on demand. If `codesign` is
+present the bundle receives an ad-hoc signature, which is explicitly
+not Apple Developer ID signing and not notarization.
+
+**Launcher.** The bundle executable runs `sentinelwall.launcher`,
+which idempotently starts the agent and the console if they are not
+already running (pid-file probe for the agent, localhost socket probe
+for the console) and opens the console as the app's window. The
+window is the local console URL in the default browser: a native
+embedded webview requires PyObjC/WebKit bindings that are not part of
+the Python standard library, and the stdlib-only constraint is a
+project rule, so the browser route is the documented, honest choice.
+
+**Auto-start.** `app/install.sh` copies the bundle to
+`~/Applications` and installs a per-user LaunchAgent
+(`com.topebadejo.sentinelwall`, `RunAtLoad` + `KeepAlive`) that runs
+the agent at login — the "starts automatically, keeps working in the
+background" behavior, with no root and no system daemon.
+`app/uninstall.sh` reverses the install and keeps the data directory
+unless `--purge-data` is given. All scripts support `--dry-run`.
+
+**First run.** The console entry is state-driven
+(`sentinelwall.firstrun`): with no owner profile on disk, every page
+leads to a sign-in screen where the owner enters a name and email
+once; submitting it calls the existing enrollment module, which
+auto-captures MAC address, device ID, and IP addresses, and the
+dashboard then opens on a "This computer is protected" card showing
+that identity. With a profile present, the app opens straight to the
+dashboard. The profile is a local JSON file; Wave 1 has no account
+server.
+
+**Windows groundwork.** `app/windows/` holds a layout assembler that
+stages the identical source layout beside a `.cmd` launcher, and a
+plan document. It is groundwork for Wave 2 — which builds the
+Windows agent as an application from the start — and is labeled as
+such everywhere it appears; it produces no installer.
+
+**Packaging limits.** Direct-download distribution without an Apple
+Developer ID means the first open requires the standard right-click →
+Open step for an "unidentified developer." The packaging layer makes
+no Endpoint Security entitlement claims; §3.3's on-arrival scanning
+label is unchanged by packaging.
+
+## 7. Honest Limits
 
 The platform does not inspect encrypted (TLS) content, does not claim
 kernel-grade blocking, and does not protect other devices on a network
@@ -123,6 +178,10 @@ limits are stated in the console itself, not only in this document.
 
 abuse.ch. (n.d.). *URLhaus and MalwareBazaar: Malware URL and sample
 sharing*. https://abuse.ch/
+
+Apple. (n.d.). *Daemons and services: Creating Launch Daemons and
+Agents*. Apple Developer Documentation.
+https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html
 
 Cisco Talos. (n.d.). *ClamAV: Open-source antivirus engine*.
 https://www.clamav.net/

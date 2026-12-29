@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SentinelWall UTM — app bundle property list (DEC-05 packaging).
+
+  Honest distribution note: this bundle is NOT signed with an Apple
+  Developer ID and NOT notarized. It is distributed as a direct
+  download; on first open macOS shows the standard "unidentified
+  developer" prompt and the owner opens it once via right-click ->
+  Open. No App Store, signing, or entitlement claims are made.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>SentinelWall UTM</string>
+	<key>CFBundleDisplayName</key>
+	<string>SentinelWall UTM</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.topebadejo.sentinelwall</string>
+	<key>CFBundleVersion</key>
+	<string>0.2.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.2.0</string>
+	<key>CFBundleExecutable</key>
+	<string>SentinelWall</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+</dict>
+</plist>

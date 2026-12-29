@@ -17,6 +17,7 @@ how the team moved forward.
 | DEC-02 | Dec 28, 2026 | Dual-platform parity is a release gate: the same test script runs on the owner's MacBook and Windows machine, and a wave is not done until results match | Tope Badejo (owner) | macOS-only v1 with Windows as best-effort |
 | DEC-03 | Dec 28, 2026 | All project documents follow APA style (7th ed.) with Times New Roman as the document font standard | Tope Badejo (owner) | Ad hoc formatting |
 | DEC-04 | Dec 28, 2026 | The full project — code and PM documentation — is published to the owner's public GitHub as repository `sentinelwall-utm`; each push requires the owner's approval | Tope Badejo (owner) | Private repository (rejected: this is a portfolio build) |
+| DEC-05 | Dec 29, 2026 | SentinelWall ships as a packaged application, not a Terminal-driven setup: a downloadable installer, an in-app sign-in/enrollment (the user enters their information once), automatic start at login, background operation, and the console as the app's own window. The Wave 1 engine (firewall, DNS filtering, AV/hash checks, PDF scanning, RAT guard, quarantine) is unchanged — packaging changes the body, not the heart. Roadmap effect: the packaging wave runs on macOS first, immediately after Wave 1 reaches 100/100 and always-on activation; the Windows build (Wave 2) is then built as an application from the start, with the parity gate unchanged. Honest limits recorded with the decision: Mac App Store distribution and deep endpoint-security hooks require Apple's Developer Program and entitlements (deferred, owner's call); a direct-download installer works without them, with a one-time macOS "unidentified developer" open step | Tope Badejo (owner) | Terminal/command-line operation as the user-facing form (rejected by the owner Dec 29, 2026: "I want it to be an application. Not this.") |
 
 ## Week 1 — Mon Dec 28, 2026 – Fri Jan 1, 2027
 
@@ -66,11 +67,57 @@ how the team moved forward.
 | RDAP | Free, rate-limited; per-domain verification only (Wave 4) |
 | Emerging Threats Open | Keyless, daily rules (Wave 4) |
 
+### Shipped (December 29, 2026 — Packaging wave, DEC-05)
+
+- **macOS app bundle.** `app/build_app.sh` assembles
+  `SentinelWall.app` from a committed template (`app/template/`:
+  Info.plist, bundle ID `com.topebadejo.sentinelwall`, version 0.2.0;
+  `Contents/MacOS` launcher) plus the repo source copied into
+  `Contents/Resources`. No binaries committed; ad-hoc `codesign` when
+  available, explicitly not Developer ID signing or notarization.
+- **Launcher.** New `sentinelwall/launcher.py`: idempotently starts
+  agent + console if not running (pid-file and localhost socket
+  probes) and opens the console as the app's window — the local
+  console URL in the default browser, the honest stdlib route (a
+  native webview needs non-stdlib PyObjC; documented, not faked).
+- **Install / uninstall.** `app/install.sh` copies the bundle to
+  `~/Applications` and installs a per-user LaunchAgent
+  (`RunAtLoad` + `KeepAlive`) for auto-start at login and background
+  operation; `app/uninstall.sh` reverses it and keeps the data
+  directory unless `--purge-data`. Both support `--dry-run`, as does
+  the build script.
+- **First-run sign-in.** New `sentinelwall/firstrun.py` + console
+  changes: with no owner profile, the console entry is a sign-in
+  screen (name + email, entered once); submitting it runs the
+  existing enrollment module, which auto-captures MAC address +
+  device ID + IP. The dashboard then opens on a "This computer is
+  protected" card with the device identity. Later launches go
+  straight to the dashboard. All local; no account server exists.
+- **Windows groundwork.** `app/windows/`: a layout assembler
+  (`build_windows_app.py`, with `--dry-run`) staging the same source
+  layout beside a `.cmd` launcher, and a plan document. Labeled
+  groundwork everywhere — no Windows installer is produced; Wave 2
+  builds the Windows application from the start (DEC-05).
+- **Test evidence:** 41 unit tests, all passing (26 Wave 1 + 15 new:
+  first-run state decisions and validation, launcher probes and
+  idempotence, console sign-in → dashboard flow in a fresh data home,
+  bundle template and built-bundle layout, script dry-runs writing
+  nothing, install → uninstall round trip in temp directories,
+  Windows staging layout). Security scan of the tree: no secrets, no
+  device records, no tokens committed (see Audit Trail).
+- **Not done in this wave:** the on-Mac install test itself. The
+  bundle has not yet been built or opened on the owner's MacBook;
+  that session (build, first-open right-click step, sign-in,
+  LaunchAgent verification) is the remaining step and is performed
+  with the owner present.
+
 ### Next
 
-- Owner session at his Mac: install step (LaunchDaemon, pf anchor
-  apply, DNS pointer, permission grants), Smartsheet + Jira board
-  build, abuse.ch + PhishTank account creation, GitHub push approval.
+- Owner session at his Mac: packaged-app install test (build the
+  bundle, first open, sign-in/enrollment, LaunchAgent auto-start
+  check), then the Wave 1 always-on activation (pf anchor apply, DNS
+  pointer, permission grants), Smartsheet + Jira board build,
+  abuse.ch + PhishTank account creation, GitHub push approval.
 
 ## Audit Trail
 
@@ -79,3 +126,5 @@ how the team moved forward.
 | Dec 28, 2026 | Project chartered; plan of record v1.0 baselined |
 | Dec 28, 2026 | Wave 1 code built and tested in the workspace (26/26 tests passing); nothing installed on the owner's Mac |
 | Dec 28, 2026 | GitHub repository prepared locally; push pending the owner's approval tap |
+| Dec 29, 2026 | DEC-05 recorded: SentinelWall ships as a packaged application (owner direction) |
+| Dec 29, 2026 | Packaging wave built and tested in the workspace (41/41 tests passing); security scan clean — no secrets, tokens, or device records in the tree; nothing installed on the owner's Mac |

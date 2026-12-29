@@ -8,8 +8,9 @@ surface, works offline). Standard library only.
 
     python3 console/app.py [--port 8787]
 
-Pages: Dashboard (device card + risk score) · Alerts · Quarantine
-(Restore / Delete) · Policies · Feeds · DNS log.
+Pages: First-run sign-in (until the owner signs in once) · Dashboard
+(device card + risk score) · Alerts · Quarantine (Restore / Delete) ·
+Policies · Feeds · DNS log.
 
 Owner document standard: rendered/print views use Times New Roman,
 12 pt body (APA 7th edition approved font; see docs/STYLE_GUIDE.md).
@@ -32,6 +33,7 @@ from sentinelwall import PRODUCT_FULL, PRODUCT_NAME  # noqa: E402
 from sentinelwall.agent import risk_score  # noqa: E402
 from sentinelwall.av import ClamAv  # noqa: E402
 from sentinelwall.config import Config  # noqa: E402
+from sentinelwall import firstrun  # noqa: E402
 from sentinelwall.enrollment import enroll  # noqa: E402
 from sentinelwall.feeds import FeedManager  # noqa: E402
 from sentinelwall.policy import PolicySet, parse_natural_rule, PolicyParseError  # noqa: E402
@@ -61,7 +63,9 @@ code { background: #eef; padding: 1px 4px; border-radius: 3px; }
 button { background: #0f766e; color: #fff; border: 0; border-radius: 6px;
          padding: 7px 14px; cursor: pointer; margin-right: 8px; }
 button.danger { background: #b00020; }
-input[type=text] { padding: 7px; width: 420px; max-width: 90%; }
+input[type=text], input[type=email] { padding: 7px; width: 420px;
+         max-width: 90%; display: block; margin: 8px 0; }
+label { font-size: 14px; font-weight: 600; }
 .muted { color: #666; font-size: 13px; }
 .score { font-size: 42px; font-weight: 700; color: #0f766e; }
 @media print {
@@ -84,13 +88,44 @@ def fmt_ts(ts) -> str:
 
 
 class Ctx:
+    """Console state. Before the owner's first sign-in (DEC-05) the
+    device is not enrolled yet: enrollment happens when the owner
+    submits the sign-in form, so the identity capture is visibly tied
+    to their information, exactly as the packaged app promises."""
+
     def __init__(self):
         self.config = Config()
         self.store = Store(self.config.db_path)
-        self.device = enroll(self.config, self.store)
-        self.device_id = self.device["device_id"]
+        self.owner = firstrun.load_owner(self.config)
+        self.device = self._load_device()
+        if self.owner is not None and self.device is None:
+            # Owner signed in before but the device record is gone
+            # (data partially removed): re-enroll. Identity is stable
+            # (MAC + device ID), so this restores the same device.
+            self.device = enroll(self.config, self.store)
+        self.device_id = self.device["device_id"] if self.device else None
         self.feeds = FeedManager(self.config.feeds_dir)
         self.vault = Vault(self.config.vault_dir, self.store)
+        self.policies = PolicySet.load(self.config.policies_path,
+                                       self.device_id or "unenrolled")
+
+    def _load_device(self):
+        if self.config.device_path.exists():
+            try:
+                return json.loads(self.config.device_path.read_text())
+            except (OSError, json.JSONDecodeError):
+                return None
+        return None
+
+    @property
+    def setup_complete(self) -> bool:
+        return self.owner is not None and self.device is not None
+
+    def complete_signin(self, name: str, email: str) -> None:
+        record = firstrun.save_owner(self.config, self.store, name, email)
+        self.owner = firstrun.load_owner(self.config)
+        self.device = record
+        self.device_id = record["device_id"]
         self.policies = PolicySet.load(self.config.policies_path,
                                        self.device_id)
 
@@ -98,17 +133,47 @@ class Ctx:
 CTX = Ctx()
 
 
-def layout(title: str, body: str) -> bytes:
+def layout(title: str, body: str, nav: bool = True) -> bytes:
+    nav_html = ""
+    if nav:
+        nav_html = """<nav><a href="/">Dashboard</a><a href="/alerts">Alerts</a>
+<a href="/quarantine">Quarantine</a><a href="/policies">Policies</a>
+<a href="/feeds">Feeds</a><a href="/dns">DNS log</a></nav>"""
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <title>{esc(title)} — {esc(PRODUCT_NAME)}</title><style>{CSS}</style></head>
 <body><div class="wrap">
 <header class="brand"><h1>{esc(PRODUCT_NAME)}</h1>
 <div class="full">{esc(PRODUCT_FULL)}</div></header>
-<nav><a href="/">Dashboard</a><a href="/alerts">Alerts</a>
-<a href="/quarantine">Quarantine</a><a href="/policies">Policies</a>
-<a href="/feeds">Feeds</a><a href="/dns">DNS log</a></nav>
+{nav_html}
 {body}</div></body></html>"""
     return page.encode()
+
+
+def page_signin(msg: str = "") -> bytes:
+    """First-run sign-in / enrollment screen (DEC-05). Shown until the
+    owner signs in once; the app then enrolls this computer
+    automatically — MAC address + device ID + IP are captured by the
+    enrollment module, never typed."""
+    error = f'<p style="color:#b00020">{esc(msg)}</p>' if msg else ""
+    body = f"""
+<div class="card"><h2>Welcome — set up protection for this computer</h2>
+<p>Enter your name and email once. SentinelWall then enrolls this
+computer automatically: it records the machine's <strong>MAC
+address</strong>, <strong>device ID</strong>, and <strong>IP
+address</strong> itself — you never type them.</p>
+{error}
+<form method="post" action="/welcome">
+<label for="name">Your name</label>
+<input type="text" id="name" name="name" autocomplete="name">
+<label for="email">Email</label>
+<input type="email" id="email" name="email" autocomplete="email">
+<button type="submit">Sign in and protect this computer</button>
+</form>
+<p class="muted">Everything stays on this machine. Wave 1 has no
+account server and sends nothing anywhere: the profile and the device
+record live in the app's local data folder, and the console is served
+on this computer only (127.0.0.1).</p></div>"""
+    return layout("Welcome", body, nav=False)
 
 
 def page_dashboard() -> bytes:
@@ -117,7 +182,13 @@ def page_dashboard() -> bytes:
     fake_ctx = {"feeds": CTX.feeds, "store": CTX.store}
     score, notes = risk_score(fake_ctx)
     notes_html = "".join(f"<li>{esc(n)}</li>" for n in notes)
+    owner = CTX.owner or {}
     body = f"""
+<div class="card"><h2>✓ This computer is protected</h2>
+<p><strong>{esc(owner.get('name', ''))}</strong> ·
+{esc(owner.get('email', ''))} · signed in
+{fmt_ts(owner.get('signed_in_at'))}. Protection runs on this machine
+and starts automatically at login.</p></div>
 <div class="card"><h2>Device Zero — this machine</h2>
 <table>
 <tr><th>Hostname</th><td>{esc(d['hostname'])}</td></tr>
@@ -252,8 +323,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _redirect(self, location: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.end_headers()
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if not CTX.setup_complete:
+            # First run: every page leads back to the sign-in screen.
+            self._send(page_signin())
+            return
         pages = {"/": page_dashboard, "/alerts": page_alerts,
                  "/quarantine": page_quarantine, "/policies": page_policies,
                  "/feeds": page_feeds, "/dns": page_dns}
@@ -266,6 +346,18 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length", 0))
         form = parse_qs(self.rfile.read(length).decode())
+        if path == "/welcome":
+            try:
+                CTX.complete_signin(form.get("name", [""])[0],
+                                    form.get("email", [""])[0])
+            except ValueError as exc:
+                self._send(page_signin(str(exc)))
+                return
+            self._redirect("/")
+            return
+        if not CTX.setup_complete:
+            self._redirect("/")
+            return
         if path in ("/quarantine/restore", "/quarantine/delete"):
             item_id = form.get("id", [""])[0]
             try:

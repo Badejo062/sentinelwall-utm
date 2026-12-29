@@ -1,0 +1,18 @@
+#!/bin/sh
+# SentinelWall UTM — bundle executable (DEC-05 packaging).
+#
+# Starts the agent services and the console if they are not already
+# running, then opens the console as the app's window (the local
+# console URL in the default browser — the honest standard-library
+# route; see sentinelwall/launcher.py). Safe to run repeatedly:
+# sentinelwall.launcher is idempotent.
+set -e
+CONTENTS="$(cd "$(dirname "$0")/.." && pwd)"
+RESOURCES="$CONTENTS/Resources"
+PYTHON="/usr/bin/python3"
+if [ ! -x "$PYTHON" ]; then
+  PYTHON="$(command -v python3)"
+fi
+export PYTHONPATH="$RESOURCES${PYTHONPATH:+:$PYTHONPATH}"
+export SENTINELWALL_APP_ROOT="$RESOURCES"
+exec "$PYTHON" -m sentinelwall.launcher

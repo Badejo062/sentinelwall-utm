@@ -13,6 +13,6 @@ Honest capability labels used throughout this codebase:
 - No TLS content inspection. We inspect domains, IPs, metadata, and files.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 PRODUCT_NAME = "SentinelWall UTM"
 PRODUCT_FULL = "Unified Threat Management"

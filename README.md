@@ -13,8 +13,10 @@ IDS, IPS, antivirus, and content/DNS filtering — fed by live, free
 threat intelligence, with a quarantine vault and plain-English alerts.
 
 **Project Manager:** Tope Badejo
-**Status:** Wave 1 built (macOS agent + local console); on-Mac install
-is a separate step performed with the owner present.
+**Status:** Wave 1 built (macOS agent + local console); packaging wave
+built (DEC-05) — SentinelWall now assembles as a macOS application
+with a first-run sign-in; the on-Mac install test is a separate step
+performed with the owner present.
 **Cost to build and run Waves 1–4:** $0 (open source + free feeds).
 
 ## Project documents (the PM set)
@@ -72,6 +74,39 @@ Documents follow APA style (7th edition) per the project style guide.
 - Apps with hard-coded DNS-over-HTTPS can bypass local DNS filtering;
   the mitigation is labeled partial.
 
+## Install it as an app (macOS)
+
+Per owner decision DEC-05, SentinelWall is used as a packaged
+application — never as a Terminal routine:
+
+```bash
+app/build_app.sh        # assemble app/SentinelWall.app from source
+app/install.sh          # install to ~/Applications + LaunchAgent
+```
+
+Then open **SentinelWall UTM** from Applications like any other app:
+
+1. **First open only:** macOS shows the standard "unidentified
+   developer" prompt, because the bundle is not signed with an Apple
+   Developer ID and is not notarized. Right-click the app → **Open**
+   → **Open**. This one-time step is the honest cost of direct
+   download distribution; no App Store or signing claims are made.
+2. **Sign in once:** the app opens on a welcome screen. Enter your
+   name and email; the app enrolls the computer itself — MAC address,
+   device ID, and IP address are captured automatically, never typed.
+3. **Done.** The dashboard shows "This computer is protected" with
+   the device identity. The agent starts automatically at every
+   login and keeps working in the background (per-user LaunchAgent);
+   opening the app any time shows the console.
+
+`app/uninstall.sh` removes the app and the LaunchAgent; the data
+directory (device record, quarantine vault, audit log) is kept unless
+`--purge-data` is passed. All three scripts accept `--dry-run`.
+
+Windows packaging groundwork (layout assembler + plan, not a
+finished Windows app) lives in `app/windows/`; Wave 2 builds the
+Windows application from the start.
+
 ## Run it (development)
 
 ```bash
@@ -80,13 +115,15 @@ python3 -m sentinelwall.agent status        # device + engine status
 python3 -m sentinelwall.agent scan FILE     # scan one file now
 python3 -m sentinelwall.agent update-feeds  # fetch StevenBlack/URLhaus
 python3 console/app.py                      # console on 127.0.0.1:8787
-python3 -m unittest discover -s tests       # 26 tests
+python3 -m unittest discover -s tests       # 41 tests
 ```
 
 ## Roadmap
 
 Wave 1 — macOS agent + console (Device Zero: the owner's MacBook) ·
-Wave 2 — Windows agent parity (same test script, both platforms) ·
+Packaging wave (DEC-05) — macOS app bundle, first-run sign-in,
+auto-start; Windows packaging groundwork · Wave 2 — Windows agent
+parity as an application (same test script, both platforms) ·
 Wave 3 — Cowrie honeypot + attack replay · Wave 4 — Copilot verdicts,
 lookalike/NRD checks, anomaly baselines, compliance snapshots ·
 Wave 5 — Hosted central console + portfolio packaging.

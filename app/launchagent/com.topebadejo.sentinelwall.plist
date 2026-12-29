@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SentinelWall UTM — per-user LaunchAgent template (DEC-05 packaging).
+  install.sh substitutes the __PLACEHOLDER__ values and writes the
+  result to ~/Library/LaunchAgents/. RunAtLoad + KeepAlive give the
+  "starts automatically, keeps working in the background" behavior
+  the owner directed. Per-user only: no root, no system daemon.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.topebadejo.sentinelwall</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__PYTHON__</string>
+		<string>-m</string>
+		<string>sentinelwall.agent</string>
+		<string>run</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONPATH</key>
+		<string>__RESOURCES__</string>
+		<key>SENTINELWALL_APP_ROOT</key>
+		<string>__RESOURCES__</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>__RESOURCES__</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>__LOG_DIR__/agent.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>__LOG_DIR__/agent.err.log</string>
+</dict>
+</plist>

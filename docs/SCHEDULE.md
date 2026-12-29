@@ -20,6 +20,20 @@ re-baselined.
 | 4 | Mon Jan 18 – Fri Jan 22, 2027 | Wave 3 completion + Wave 4 | Attack replay timeline; copilot verdicts; "Check this" flow; lookalike (dnstwist) and newly-registered-domain (RDAP) checks; anomaly baselines; natural-language policy compiler; compliance snapshot export | **M4 — Scam-defense demo:** screen-share scam pattern verdicted end to end (lure → RAT → permission) with evidence lines; NIST/HIPAA snapshot exported |
 | 5 | Mon Jan 25 – Fri Jan 29, 2027 | Wave 5 + closeout | Hosted central console; multi-device view; portfolio page and demo script; project closeout report; lessons learned | **M5 — Shipped and storied:** central console live; portfolio updated; closeout and full audit trail complete |
 
+## Schedule Addendum (December 29, 2026 — DEC-05)
+
+Owner decision DEC-05 inserted a packaging wave ahead of Wave 2,
+without re-baselining the plan of record above: SentinelWall ships
+as a packaged application, so the macOS packaging work (app bundle,
+first-run sign-in, auto-start LaunchAgent, Windows packaging
+groundwork) runs inside Week 1, immediately after Wave 1 reaches
+100/100 and always-on activation on the owner's MacBook. Wave 2 then
+builds the Windows agent as an application from the start; the
+parity gate (DEC-02) and milestones M1–M5 are unchanged. Actual
+finish: packaging code built and tested December 29, 2026 (41/41
+tests); the on-Mac install test with the owner present remains the
+wave's exit step.
+
 ## Gantt (Plan of Record)
 
 ```
