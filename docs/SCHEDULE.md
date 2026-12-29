@@ -1,0 +1,52 @@
+# Schedule: SentinelWall UTM — Five-Week Plan of Record
+
+**Unified Threat Management**
+
+**Project Manager:** Tope Badejo
+**Version:** 1.0 — December 28, 2026
+
+The build moves faster than the record: the plan of record spans five
+weeks, like a real engagement. If a wave finishes early, the record
+shows the actual finish; if it slips, the original date remains visible
+and the delay is logged with its cause and recovery (see
+LIVING_RECORD.md). The schedule is versioned, never silently
+re-baselined.
+
+| Week | Dates | Phase / Wave | Focus | Milestone (exit criteria) |
+|---|---|---|---|---|
+| 1 | Mon Dec 28, 2026 – Fri Jan 1, 2027 | Wave 1 core | Kickoff and charter; Smartsheet plan and Jira board built (with the owner present); macOS agent skeleton, enrollment (IP + MAC + device ID), pf anchor driver, DNS sinkhole live on the MacBook | **M1 — First device enrolled and enforcing:** MacBook enrolled; firewall rules and DNS filtering demonstrably working; console v0.1 |
+| 2 | Mon Jan 4 – Fri Jan 8, 2027 | Wave 1 completion | Antivirus layers (hash set + ClamAV), Downloads watcher, PDF pipeline, RAT guard (four layers), TCC audit, quarantine vault; QA pass and false-positive tuning | **M2 — Owner Requirement #1 verified:** malicious-pattern PDF caught and quarantined on the MacBook; RAT install/connection/permission alerts demonstrated live |
+| 3 | Mon Jan 11 – Fri Jan 15, 2027 | Wave 2 + Wave 3 start | Windows agent parity (firewall cmdlets, Event Log 4625, Defender status); Cowrie install finished from its paused state; console integration begins | **M3 — Two platforms, one console:** Windows device enrolled with per-device policy; Cowrie recording sessions into the console |
+| 4 | Mon Jan 18 – Fri Jan 22, 2027 | Wave 3 completion + Wave 4 | Attack replay timeline; copilot verdicts; "Check this" flow; lookalike (dnstwist) and newly-registered-domain (RDAP) checks; anomaly baselines; natural-language policy compiler; compliance snapshot export | **M4 — Scam-defense demo:** screen-share scam pattern verdicted end to end (lure → RAT → permission) with evidence lines; NIST/HIPAA snapshot exported |
+| 5 | Mon Jan 25 – Fri Jan 29, 2027 | Wave 5 + closeout | Hosted central console; multi-device view; portfolio page and demo script; project closeout report; lessons learned | **M5 — Shipped and storied:** central console live; portfolio updated; closeout and full audit trail complete |
+
+## Gantt (Plan of Record)
+
+```
+Phase                     W1        W2        W3        W4        W5
+                          Dec28–Jan1 Jan4–8   Jan11–15  Jan18–22  Jan25–29
+Wave 1  macOS agent       ██████████ ██████
+Wave 1  Owner Req #1                ██████████
+Wave 2  Windows agent                         ████████
+Wave 3  Honeypot + replay                     ████    ██████
+Wave 4  Copilot + scams                               ██████████
+Wave 5  Central + closeout                                      ██████████
+PM track (all weeks)      ──────────────────────────────────────────────
+```
+
+## Leadership Dashboard (specification)
+
+Refreshed weekly; mirrored in the console in later waves.
+
+- **Header:** project name, week number, overall RAG status (set by
+  the Project Manager with a one-line reason — never auto-green).
+- **Milestones:** M1–M5 with plan date, forecast/actual date, status.
+- **Delivery:** tickets by epic (done / in progress / blocked); burn-up
+  across the five weeks.
+- **Risk and blockers:** top five RAID risks by exposure; blocker board
+  with age in days (amber at 2 days, red at 4).
+- **Product KPIs (from the agent's real data):** devices protected;
+  alerts by severity; items quarantined; feed freshness in hours per
+  feed; detection test pass rate; false-positive rate; mean time to
+  respond to a critical alert.
+- **PM KPIs:** decisions awaiting the owner (count and oldest age).

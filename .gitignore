@@ -1,0 +1,10 @@
+# Runtime data — never committed (device records, tokens, vault, DB)
+data/
+*.db
+device.json
+fallback-device-id
+manifest.json
+*.quarantined
+__pycache__/
+*.pyc
+.DS_Store
