@@ -1,34 +1,51 @@
-# MSIX Packaging — Groundwork (Stage 6)
+# MSIX Packaging — Windows Application Built (Wave 2)
 
 **SentinelWall UTM — Unified Threat Management**
 Project Manager: Tope Badejo
 
-**Status: groundwork only.** The Windows engine is Wave 2 scope and
-does not exist yet; nothing in this folder can be submitted to the
-Microsoft Store today. This document maps the path so the work is
-ready when the engine is.
+**Status: the Windows application is built (Wave 2, December 29,
+2026); MSIX packaging itself is not done.** The platform layer, the
+launcher, and the per-user install/uninstall scripts all exist and
+are tested in the shared suite. What remains for a Store package
+is packaging mechanics on a Windows machine plus the owner's
+Partner Center identity values — listed step by step below. Nothing
+here can be submitted to the Microsoft Store until those steps run;
+this document never claims otherwise.
 
 ## What exists here
 
-- `AppxManifest.xml` — a manifest **template**. Every placeholder
-  (`__LIKE_THIS__`) must be replaced with real values from the
-  owner's Microsoft Partner Center account at packaging time.
-- `build_windows_app.py` — the Wave 2 staging assembler (layout
-  only; produces no installer).
-- `README.md` — the Windows packaging plan from the DEC-05 wave.
+- `AppxManifest.xml` — the package manifest with real values
+  (product name, version 0.2.0.0, publisher display name, the real
+  `SentinelWall.cmd` entry point). The **only** placeholders left
+  are the two Partner Center identity values (package identity
+  name, publisher ID), marked in the file.
+- `build_windows_app.py` — assembles the full Windows application
+  staging tree (engine + console + launcher + install/uninstall
+  scripts + this manifest). It builds no MSIX by itself.
+- `install_windows.ps1` / `uninstall_windows.ps1` — the direct
+  (non-Store) install path, per-user, no admin.
+- `README.md` — the Windows application overview and install
+  instructions in plain words.
 
-## Packaging steps (when Wave 2 exists)
+## Packaging steps (remaining)
 
 1. Reserve the app name in Partner Center (owner's account;
    one-time developer registration, about $19 for an individual —
    the owner's purchase, on the owner's decision).
-2. Build the Windows agent as an application (Wave 2), producing
-   the executable the manifest points at.
-3. Fill the manifest placeholders from Partner Center (package
-   identity, publisher ID, publisher display name, version).
-4. Provide the Store logo assets named in the manifest.
+2. Fill the two manifest placeholders from Partner Center (package
+   identity name, publisher ID). Everything else in the manifest
+   is already real.
+3. Decide the packaged Python runtime: the direct install runs on
+   the machine's Python 3.11+; an MSIX package must carry its own
+   runtime (embeddable Python or a frozen build) — an owner
+   packaging decision, made at packaging time.
+4. Provide the Store logo assets named in the manifest
+   (`Assets\StoreLogo.png`, `Square150x150Logo.png`,
+   `Square44x44Logo.png`).
 5. Package with the Windows SDK's `makeappx.exe`, or the MSIX
-   Packaging Tool, into an `.msix` (or `.msixbundle`).
+   Packaging Tool, into an `.msix` (or `.msixbundle`) — on a
+   Windows machine; `makeappx.exe` does not exist in the build
+   sandbox.
 6. Upload the package in Partner Center. **The Store signs the
    package with the publisher certificate** — no local certificate
    purchase is needed for Store distribution.
@@ -41,4 +58,5 @@ ready when the engine is.
 
 Store editions update through the Microsoft Store automatically.
 There is nothing for the owner to build or host for updates on
-this path.
+this path. Direct (non-Store) installs update by re-running
+`install_windows.ps1` from a newer staging tree.

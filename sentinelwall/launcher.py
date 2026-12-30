@@ -64,6 +64,31 @@ def agent_pid_path(config: Config) -> Path:
     return config.data_dir / "agent.pid"
 
 
+def _pid_alive(pid: int) -> bool:
+    """Existence probe for a pid. POSIX: os.kill(pid, 0). Windows:
+    OpenProcess via ctypes (stdlib) — os.kill's signal semantics
+    differ there, so the launcher never relies on them. Any failure
+    to even ask is reported as "not alive" rather than guessed."""
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+
+            process_query_limited_information = 0x1000
+            handle = ctypes.windll.kernel32.OpenProcess(
+                process_query_limited_information, False, pid)
+            if not handle:
+                return False
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 def agent_running(config: Config) -> bool:
     """True if the pid file names a live process."""
     try:
@@ -72,11 +97,7 @@ def agent_running(config: Config) -> bool:
         return False
     if pid <= 0:
         return False
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+    return _pid_alive(pid)
 
 
 def _default_spawn(cmd: list[str], root: Path, log_path: Path) -> None:

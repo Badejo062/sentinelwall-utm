@@ -41,16 +41,24 @@ class TestMakeDmg(unittest.TestCase):
 
 
 class TestMsixTemplate(unittest.TestCase):
-    def test_manifest_is_template_with_placeholders(self):
+    def test_manifest_real_values_partner_center_placeholders(self):
+        # Wave 2: the manifest carries real values (entry point,
+        # version, publisher display name); the ONLY placeholders
+        # left are the two Partner Center identity values.
         text = (ROOT / "app" / "windows" / "AppxManifest.xml").read_text()
         self.assertIn("__PARTNER_CENTER_PACKAGE_IDENTITY_NAME__", text)
-        self.assertIn("__WAVE2_WINDOWS_AGENT_EXECUTABLE__", text)
-        self.assertIn("SKELETON, NOT A SUBMITTABLE PACKAGE", text)
+        self.assertIn("__PARTNER_CENTER_PUBLISHER_ID__", text)
+        self.assertIn('Executable="SentinelWall.cmd"', text)
+        self.assertIn('Version="0.2.0.0"', text)
+        self.assertIn("Tope Badejo", text)
+        self.assertNotIn("__WAVE2_WINDOWS_AGENT_EXECUTABLE__", text)
+        self.assertNotIn("SKELETON", text)
         self.assertIn("SentinelWall UTM", text)
 
-    def test_msix_doc_labels_groundwork(self):
+    def test_msix_doc_states_wave2_status(self):
         text = (ROOT / "app" / "windows" / "MSIX.md").read_text()
-        self.assertIn("groundwork only", text)
+        self.assertIn("Windows application is built", text)
+        self.assertIn("MSIX packaging itself is not done", text)
         self.assertIn("Tope Badejo", text)
 
 

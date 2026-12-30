@@ -1,23 +1,32 @@
 #!/usr/bin/env python3
-"""SentinelWall UTM — Windows packaging GROUNDWORK (DEC-05).
+"""Assemble the SentinelWall UTM Windows application staging tree.
 
-Wave 2 builds the Windows agent as an application from the start.
-This script is the packaging groundwork only: it assembles the same
-source layout the macOS bundle uses (sentinelwall/ + console/ beside
-a launcher) into a staging folder, so the layout, file inventory, and
-launcher contract are settled before the Windows agent lands.
+Wave 2 (December 29, 2026): the Windows application is real. This
+script copies the shared engine (``sentinelwall/`` + ``console/``)
+and the Windows entry points committed in this folder
+(``SentinelWall.cmd``, ``sentinelwall_launcher.py``,
+``install_windows.ps1``, ``uninstall_windows.ps1``,
+``AppxManifest.xml``, ``MSIX.md``, ``README.md``) into a staging
+directory. ``install_windows.ps1`` then installs that tree
+per-user (no admin) with a Startup-folder auto-start entry.
 
-It does NOT produce a finished Windows app or installer. Producing
-one needs, in Wave 2: a Windows Python runtime story (embedded
-Python or a freezer), an installer builder (Inno Setup or NSIS),
-and the Windows agent engines themselves (Windows Firewall driver,
-Defender status, MachineGuid enrollment — the enrollment module
-already reads MachineGuid). Nothing here claims otherwise.
+What this script does NOT do, honestly:
+
+* It does not build an MSIX package — that needs ``makeappx.exe``
+  from the Windows SDK on a Windows machine, plus the owner's
+  Microsoft Partner Center identity values (see MSIX.md). The
+  staged tree runs as-is once installed by the PowerShell script.
+* It does not sign anything. Unsigned builds show the standard
+  Windows SmartScreen prompt on first run until code signing
+  exists (docs/DISTRIBUTION.md, DEC-08).
+* It does not embed a Python runtime. The installed app runs on
+  the machine's Python 3.11+ (pythonw.exe, no console window);
+  the installer checks for it and explains in plain words if it
+  is missing. Embedding a runtime is a packaging-step decision
+  for the owner, not a silent default.
 
 Usage:
-    python3 app/windows/build_windows_app.py [--dry-run] [--output DIR]
-
-Default output: app/windows/staging/SentinelWall/
+    python3 app/windows/build_windows_app.py [--output DIR] [--dry-run]
 """
 
 from __future__ import annotations
@@ -28,64 +37,80 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
+HERE = Path(__file__).resolve().parent
+DEFAULT_TARGET = HERE / "staging" / "SentinelWall"
+
+PACKAGES = ("sentinelwall", "console")
+WINDOWS_FILES = ("SentinelWall.cmd", "sentinelwall_launcher.py",
+                 "install_windows.ps1", "uninstall_windows.ps1",
+                 "AppxManifest.xml", "MSIX.md", "README.md")
+
+
+def _version() -> str:
     sys.path.insert(0, str(ROOT))
+    try:
+        from sentinelwall import __version__
 
-LAUNCHER_CMD = """@echo off
-rem SentinelWall UTM - Windows launcher (groundwork, Wave 2 completes it).
-rem Starts agent + console via the Python launcher and opens the
-rem console window, exactly like the macOS bundle executable.
-setlocal
-set "HERE=%~dp0"
-set "PYTHONPATH=%HERE%;%PYTHONPATH%"
-set "SENTINELWALL_APP_ROOT=%HERE%"
-python -m sentinelwall.launcher
-endlocal
-"""
+        return __version__
+    finally:
+        sys.path.pop(0)
 
 
-def planned_actions(out: Path) -> list[str]:
-    return [
-        f"create staging folder {out}",
-        f"copy sentinelwall/ -> {out / 'sentinelwall'}",
-        f"copy console/ -> {out / 'console'}",
-        f"write launcher {out / 'SentinelWall.cmd'}",
-        f"write version marker {out / 'VERSION.txt'}",
-    ]
+def planned_actions(target: Path) -> list[str]:
+    actions = [f"create staging directory {target}"]
+    for pkg in PACKAGES:
+        actions.append(f"copy {pkg}/ -> {target / pkg}/")
+    for name in WINDOWS_FILES:
+        actions.append(f"copy app/windows/{name} -> {target / name}")
+    actions.append(f"write {target / 'VERSION.txt'}")
+    actions.append(
+        "no MSIX package is built by this script: packaging needs "
+        "makeappx.exe (Windows SDK) on a Windows machine plus the "
+        "owner's Partner Center identity values (see MSIX.md); the "
+        "staged tree installs and runs via install_windows.ps1")
+    actions.append(
+        "no code signing: unsigned builds show the Windows "
+        "SmartScreen prompt on first run (see docs/DISTRIBUTION.md)")
+    return actions
 
 
-def copy_tree(src: Path, dst: Path) -> None:
-    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+def build(target: Path = DEFAULT_TARGET, dry_run: bool = False) -> Path:
+    actions = planned_actions(target)
+    if dry_run:
+        for action in actions:
+            print(f"dry-run: would {action}")
+        return target
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    for pkg in PACKAGES:
+        shutil.copytree(ROOT / pkg, target / pkg,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    for name in WINDOWS_FILES:
+        shutil.copy2(HERE / name, target / name)
+    (target / "VERSION.txt").write_text(
+        f"SentinelWall UTM {_version()}\n"
+        "Windows application (Wave 2): shared engine with the "
+        "Windows platform layer (netsh advfirewall, netstat, "
+        "ConsentStore watch, ClamAV + Defender status, WireGuard "
+        "tunnel services).\n"
+        "Install with install_windows.ps1 (per-user, no admin). "
+        "MSIX packaging steps are in MSIX.md.\n")
+    for action in actions:
+        print(f"done: {action}")
+    return target
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Assemble the SentinelWall UTM Windows app staging tree")
+    parser.add_argument("--output", type=Path, default=DEFAULT_TARGET)
     parser.add_argument("--dry-run", action="store_true",
-                        help="print the actions; write nothing")
-    parser.add_argument("--output", type=Path, default=None,
-                        help="staging folder (default: app/windows/staging/SentinelWall)")
+                        help="print the plan, change nothing")
     args = parser.parse_args(argv)
-    out = args.output or (ROOT / "app" / "windows" / "staging" / "SentinelWall")
-
-    if args.dry_run:
-        for action in planned_actions(out):
-            print(f"[dry-run] {action}")
-        print("[dry-run] no installer is built by this groundwork script.")
-        return 0
-
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    copy_tree(ROOT / "sentinelwall", out / "sentinelwall")
-    copy_tree(ROOT / "console", out / "console")
-    (out / "SentinelWall.cmd").write_text(LAUNCHER_CMD)
-    from sentinelwall import __version__  # noqa: E402
-    (out / "VERSION.txt").write_text(
-        f"SentinelWall UTM {__version__} — Windows packaging groundwork "
-        f"(DEC-05). Not an installer; see app/windows/README.md.\n")
-    print(f"Staged Windows app layout at {out}")
-    print("Groundwork only: no installer was built. Wave 2 adds the "
-          "Windows agent, a Python runtime, and an installer builder.")
+    target = build(args.output, dry_run=args.dry_run)
+    if not args.dry_run:
+        print(f"Staged: {target}")
     return 0
 
 

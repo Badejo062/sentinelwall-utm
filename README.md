@@ -22,7 +22,19 @@ replay), Wave 4 (copilot + scam defenses + compliance), Wave 5
 (hosted central console — **built, tested locally, not deployed**),
 and Stage 6 distribution readiness (DEC-08). Identifiers are
 masked by default in every console surface (DEC-07).
-**Tests:** 122 Python tests passing, plus 8 Node tests for the
+**Wave 2 — the Windows application — was built Dec 29, 2026:** a
+platform layer (`sentinelwall/platform/`) puts the Windows engines
+behind the same interfaces as the macOS originals — netsh
+advfirewall driver, netstat/tasklist connection monitor,
+ConsentStore permission watch, ClamAV + Windows Defender status,
+MachineGuid enrollment identity, WireGuard tunnel services — and
+`app/windows/` now holds a real Windows build (pythonw launcher,
+per-user install/uninstall scripts, MSIX manifest with real
+values). The shared suite is green in the build sandbox; **the
+DEC-02 parity run on the owner's actual Windows machine is still
+pending and is the wave's exit criterion — parity is not claimed
+until the same suite passes there.**
+**Tests:** 180 Python tests passing, plus 8 Node tests for the
 hosted-console functions.
 **Cost to build and run Waves 1–4:** $0 (open source + free feeds).
 
@@ -94,6 +106,16 @@ Documents follow APA style (7th edition) per the project style guide.
 - **Distribution (Stage 6)** — `app/make_dmg.sh` drag-to-install
   disk image, MSIX groundwork for Windows, and
   `docs/DISTRIBUTION.md` with the honest store gates.
+- **Windows application (Wave 2)** — the same engine and console
+  on Windows, via the platform layer: enrollment by MachineGuid +
+  MAC + IP, Windows Firewall rules generated as netsh commands
+  (dry-run until an elevated apply, never silent elevation),
+  netstat-based connection monitoring feeding the same detections,
+  the DNS sinkhole with Windows DNS-pointing steps, ClamAV for
+  Windows plus a read-only Windows Defender status, a ConsentStore
+  permission watch (camera/microphone/location/screen capture —
+  the honest Windows counterpart of the TCC watch, limits stated
+  in the UI), and WireGuard tunnels managed as Windows services.
 - **Identifier masking (DEC-07)** — Device ID, MAC, and IPs are
   masked by default everywhere they appear; full values only on an
   explicit reveal click.
@@ -130,12 +152,33 @@ you log in, and quietly protects the machine in the background.
 Open the app any time to see your protection status. To remove
 it, delete SentinelWall from Applications like any other app.
 
-**On Windows:** the Windows edition is being built (Wave 2) and
-will be distributed through the Microsoft Store, where installing
-is one click on "Get". It is not available yet, and this page will
-say so until it is — the packaging groundwork lives in
-`app/windows/`, and the full distribution picture is in
-`docs/DISTRIBUTION.md`.
+**On Windows — built, being verified:**
+
+The Windows application is built (Wave 2) and installs per-user,
+with no administrator rights:
+
+1. Make sure Python 3.11 or newer is installed
+   (https://www.python.org/downloads/ — tick "Add python.exe to
+   PATH" during setup). The installer checks and tells you in
+   plain words if it is missing.
+2. Run `install_windows.ps1` from the SentinelWall folder you
+   received (add `-DryRun` first if you want to see exactly what
+   it will do). It copies the app to your own programs folder,
+   adds a Start Menu entry, and sets SentinelWall to start by
+   itself each time you sign in.
+3. Open **SentinelWall UTM** from the Start Menu. The first open
+   shows one short form — your name and email — and the app
+   enrolls the computer itself (device ID, MAC address, and IP
+   address are captured automatically, shown masked, and revealed
+   in full only when you click). Because the build is not yet
+   code-signed, Windows SmartScreen may ask you to confirm the
+   first run.
+
+The Microsoft Store edition comes later (one click on "Get") once
+the owner's Partner Center steps in `docs/DISTRIBUTION.md` are
+done. The final verification step — running the shared test suite
+on a real Windows machine (the DEC-02 parity gate) — is still to
+happen, and this page will say so until it does.
 
 ## Install it as an app (macOS)
 
@@ -167,9 +210,20 @@ Then open **SentinelWall UTM** from Applications like any other app:
 directory (device record, quarantine vault, audit log) is kept unless
 `--purge-data` is passed. All three scripts accept `--dry-run`.
 
-Windows packaging groundwork (layout assembler + plan, not a
-finished Windows app) lives in `app/windows/`; Wave 2 builds the
-Windows application from the start.
+## Install it as an app (Windows)
+
+```powershell
+python app\windows\build_windows_app.py     # assemble the staging tree
+app\windows\staging\SentinelWall\install_windows.ps1    # per-user install
+app\windows\staging\SentinelWall\uninstall_windows.ps1  # remove (keeps data)
+```
+
+The installer copies the app to `%LOCALAPPDATA%\Programs\SentinelWall`,
+writes a Startup-folder entry (auto-start at sign-in, per-user, no
+admin), and creates a Start Menu entry. Data lives separately in
+`%LOCALAPPDATA%\SentinelWall` and survives uninstall unless
+`-PurgeData` is passed. Both scripts accept `-DryRun`. Details:
+`app/windows/README.md`; the Store path: `app/windows/MSIX.md`.
 
 ## Run it (development)
 
@@ -179,7 +233,7 @@ python3 -m sentinelwall.agent status        # device + engine status
 python3 -m sentinelwall.agent scan FILE     # scan one file now
 python3 -m sentinelwall.agent update-feeds  # fetch StevenBlack/URLhaus
 python3 console/app.py                      # console on 127.0.0.1:8787
-python3 -m unittest discover -s tests       # 122 tests
+python3 -m unittest discover -s tests       # 180 tests
 node --test tests/hosted/hosted.test.js     # 8 hosted-function tests
 ```
 
@@ -187,9 +241,10 @@ node --test tests/hosted/hosted.test.js     # 8 hosted-function tests
 
 Wave 1 — macOS agent + console (Device Zero: the owner's MacBook) ·
 Packaging wave (DEC-05) — macOS app bundle, first-run sign-in,
-auto-start; Windows packaging groundwork · Wave 2 — Windows agent
-parity as an application (same test script, both platforms) — the
-one wave not yet built · Wave 3 — Cowrie honeypot + attack replay
+auto-start; Windows packaging groundwork · Wave 2 — Windows
+application via the platform layer (built Dec 29, 2026; the DEC-02
+parity run on the owner's Windows machine is the remaining exit
+criterion) · Wave 3 — Cowrie honeypot + attack replay
 (built Dec 29, 2026) · Wave 4 — Copilot, lookalike/NRD checks,
 compliance snapshots (built Dec 29, 2026) · Wave 5 — Hosted central
 console (built Dec 29, 2026; deployment is the owner's decision) ·

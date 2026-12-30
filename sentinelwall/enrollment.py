@@ -47,7 +47,10 @@ def _ip_addresses() -> list[str]:
 
 def _device_id() -> str:
     """Stable hardware identity.
-    macOS: IOPlatformUUID via ioreg. Windows: MachineGuid (Wave 2).
+    macOS: IOPlatformUUID via ioreg. Windows: MachineGuid from the
+    registry (sentinelwall.platform.windows_identity — the same key
+    and value this module always read, now behind an injectable
+    reader so it is testable off Windows).
     Fallback: persisted random UUID (dev/CI machines without the above).
     """
     system = platform.system()
@@ -63,16 +66,11 @@ def _device_id() -> str:
         except (OSError, subprocess.SubprocessError):
             pass
     if system == "Windows":
-        try:
-            import winreg
+        from .platform import windows_identity
 
-            key = winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography"
-            )
-            value, _ = winreg.QueryValueEx(key, "MachineGuid")
-            return str(value)
-        except OSError:
-            pass
+        guid = windows_identity.read_machine_guid()
+        if guid:
+            return guid
     # Linux / fallback: /etc/machine-id when present
     for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
         try:

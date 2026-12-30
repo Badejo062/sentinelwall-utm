@@ -30,6 +30,16 @@ WATCHED_SERVICES = {
 USER_TCC = Path.home() / "Library" / "Application Support" / "com.apple.TCC" / "TCC.db"
 SYSTEM_TCC = Path("/Library/Application Support/com.apple.TCC/TCC.db")
 
+# Permission-watch contract (shared with the Windows ConsentStore
+# watch via sentinelwall.platform): callers use these instead of
+# hard-coding macOS wording.
+LABEL = "TCC"
+UNAVAILABLE_REASON = "Full Disk Access grant needed"
+REVOKE_GUIDANCE = ("If you did not just approve this in System "
+                   "Settings, revoke it in System Settings → "
+                   "Privacy & Security.")
+GRANT_CONTEXT = "Screen-share scams only work after this grant exists."
+
 
 def read_grants(db_path: Path) -> dict[str, set[str]] | None:
     """Return {service: {client, ...}} for granted rows, or None when

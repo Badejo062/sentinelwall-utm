@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -43,6 +44,16 @@ ADMIN_NOTE = (
     "SentinelWall never asks for your password and never runs sudo "
     "silently: if the system refuses, run the shown command in "
     "Terminal yourself (it will ask for your admin password there)."
+)
+
+ADMIN_NOTE_WINDOWS = (
+    "Starting or stopping a WireGuard tunnel installs or removes a "
+    "Windows service, so Windows requires an elevated (administrator) "
+    "prompt. SentinelWall never asks for your password and never "
+    "elevates itself: if the system refuses, run the shown command "
+    "in an elevated Command Prompt yourself. Windows has no "
+    "wg-quick: wireguard.exe manages the tunnel as a service "
+    "(/installtunnelservice and /uninstalltunnelservice)."
 )
 
 
@@ -206,9 +217,13 @@ class VpnManager:
     """Owns VPN state under <data_dir>/vpn/.
 
     `which` and `run` are injectable so tests can fake the WireGuard
-    tools; production uses shutil.which / subprocess.run."""
+    tools; production uses shutil.which / subprocess.run.
+    `is_windows` selects the Windows tool model (wireguard.exe
+    tunnel services; no wg-quick exists there) and defaults to the
+    real platform."""
 
-    def __init__(self, config, store=None, which=None, run=None):
+    def __init__(self, config, store=None, which=None, run=None,
+                 is_windows: bool | None = None):
         self.config = config
         self.store = store
         self.dir = Path(config.data_dir) / "vpn"
@@ -217,6 +232,8 @@ class VpnManager:
         self.key_path = self.dir / "client.key"
         self._which = which or shutil.which
         self._run = run or self._default_run
+        self._is_windows = (sys.platform.startswith("win")
+                            if is_windows is None else is_windows)
 
     @staticmethod
     def _default_run(argv: list[str], timeout: int = 20,
@@ -228,6 +245,18 @@ class VpnManager:
     def tools(self) -> dict:
         wg = self._which("wg")
         wg_quick = self._which("wg-quick")
+        if self._is_windows:
+            # Windows: wg.exe / wireguard.exe may live in the
+            # standard install directory without being on PATH, and
+            # wg-quick does not exist (tunnel-service model).
+            from .platform import windows_vpn
+
+            detected = windows_vpn.detect_tools(which=self._which)
+            wg = wg or detected["wg"]
+            return {"wg": wg, "wg_quick": None,
+                    "wireguard": detected["wireguard"],
+                    "installed": bool(wg),
+                    "service_model": True}
         return {"wg": wg, "wg_quick": wg_quick,
                 "installed": bool(wg and wg_quick)}
 
@@ -373,7 +402,51 @@ class VpnManager:
                           "counted as connected."}
 
     # -- connect / disconnect --------------------------------------------------
+    def _windows_service(self, verb: str, name: str) -> dict:
+        """Windows connect/disconnect: wireguard.exe installs or
+        removes the tunnel as a Windows service. There is no
+        wg-quick on Windows. Run unelevated; a refusal returns the
+        exact command for an elevated prompt — no sudo, no silent
+        elevation, same honesty rule as everywhere else."""
+        tools = self.tools()
+        wireguard = tools.get("wireguard")
+        if not wireguard:
+            return {"ok": False, "needs_admin": False,
+                    "reason": "wireguard.exe is not installed on this "
+                              "machine (the WireGuard for Windows "
+                              "installer provides it).",
+                    "command": None}
+        conf = self.dir / f"{name}.conf"
+        if verb == "up":
+            if not conf.exists():
+                return {"ok": False, "needs_admin": False,
+                        "reason": f"No imported configuration named "
+                                  f"{name!r}.",
+                        "command": None}
+            argv = [wireguard, "/installtunnelservice", str(conf)]
+        else:
+            argv = [wireguard, "/uninstalltunnelservice", name]
+        try:
+            proc = self._run(argv, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "needs_admin": True,
+                    "reason": f"Could not run wireguard.exe: {exc}",
+                    "command": " ".join(argv)}
+        output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        if proc.returncode == 0:
+            self._audit(f"vpn_{verb}", {"name": name})
+            return {"ok": True, "needs_admin": False, "output": output,
+                    "command": None}
+        self._audit(f"vpn_{verb}_refused", {"name": name})
+        return {"ok": False, "needs_admin": True,
+                "reason": "The system refused (installing a tunnel "
+                          "service needs an elevated prompt). "
+                          + output,
+                "command": " ".join(argv)}
+
     def _wg_quick(self, verb: str, name: str) -> dict:
+        if self._is_windows:
+            return self._windows_service(verb, name)
         tools = self.tools()
         if not tools["wg_quick"]:
             return {"ok": False, "needs_admin": False,
@@ -423,7 +496,14 @@ class VpnManager:
         anchor = Path(self.config.data_dir) / "sentinelwall-killswitch.anchor"
         anchor.write_text(rules)
         result = PfDriver().apply(str(anchor), apply=False)
-        return {"ok": True, "rules": rules, "anchor": ANCHOR_NAME,
-                "dry_run": result.dry_run, "applied": result.applied,
-                "commands": [" ".join(c) for c in result.commands],
-                "reason": result.reason}
+        out = {"ok": True, "rules": rules, "anchor": ANCHOR_NAME,
+               "dry_run": result.dry_run, "applied": result.applied,
+               "commands": [" ".join(c) for c in result.commands],
+               "reason": result.reason}
+        if self._is_windows:
+            out["note"] = ("The kill switch is currently generated "
+                           "only as macOS pf rules. The Windows "
+                           "equivalent is not built yet, so this "
+                           "preview does not load on Windows — it is "
+                           "shown for review, not enforcement.")
+        return out

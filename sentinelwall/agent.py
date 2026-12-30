@@ -19,20 +19,18 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .av import ClamAv
+from . import platform as sw_platform
 from .config import Config
-from .connmon import detect_port_scan, snapshot
+from .connmon import detect_port_scan
 from .dns_sinkhole import SinkholeServer
 from .enrollment import enroll
 from .feeds import FeedManager
 from .hashcheck import HashChecker
-from .pf import PfDriver, render_anchor_rules
 from .policy import PolicySet
 from .quarantine import Vault
 from .ratguard import match_process
 from .scanner import FolderWatcher, ScanPipeline
 from .store import Store
-from . import tcc
 
 
 def build_agent(config: Config):
@@ -48,7 +46,7 @@ def build_agent(config: Config):
     vault = Vault(config.vault_dir, store)
     pipeline = ScanPipeline(store, vault,
                             HashChecker(feeds.load_hash_set()),
-                            ClamAv(), device_id)
+                            sw_platform.av_engine(), device_id)
     return {
         "config": config, "store": store, "device": record,
         "device_id": device_id, "feeds": feeds, "policies": policies,
@@ -61,7 +59,7 @@ def risk_score(ctx) -> tuple[int, list[str]]:
     and in the console — computed only from real, current signals."""
     score = 100
     notes: list[str] = []
-    clam = ClamAv()
+    clam = sw_platform.av_engine()
     if not clam.available():
         score -= 10
         notes.append("ClamAV not installed yet (−10).")
@@ -70,10 +68,11 @@ def risk_score(ctx) -> tuple[int, list[str]]:
     if stale:
         score -= 5 * len(stale)
         notes.append(f"{len(stale)} feed(s) not yet fetched (−{5 * len(stale)}).")
-    if tcc.current_grants() is None:
+    watch = sw_platform.permission_watch()
+    if watch.current_grants() is None:
         score -= 10
-        notes.append("Permission watch unavailable — Full Disk Access "
-                     "grant needed (−10).")
+        notes.append(f"Permission watch unavailable — "
+                     f"{watch.UNAVAILABLE_REASON} (−10).")
     open_critical = [a for a in ctx["store"].alerts()
                      if a["severity"] == "critical" and a["status"] == "open"]
     if open_critical:
@@ -87,7 +86,7 @@ def risk_score(ctx) -> tuple[int, list[str]]:
 def connection_tick(ctx) -> None:
     """One connection-monitor pass: RAT relay + known-bad IP + scan."""
     store, device_id = ctx["store"], ctx["device_id"]
-    conns = snapshot()
+    conns = sw_platform.connection_snapshot()
     for conn in conns:
         rat = match_process(conn.process)
         if rat is not None and conn.state == "ESTABLISHED":
@@ -113,20 +112,27 @@ def connection_tick(ctx) -> None:
 
 
 def tcc_tick(ctx, baseline: dict) -> dict:
-    """Diff TCC grants against the baseline; alert on new grants."""
-    current = tcc.current_grants()
+    """Diff permission grants against the baseline; alert on new
+    grants. The watch is the platform's (TCC on macOS, ConsentStore
+    on Windows — sentinelwall.platform); the alert wording comes
+    from the watch module so each platform names its own settings
+    screens. (Function name kept from Wave 1: it is the
+    permission-watch tick.)"""
+    watch = sw_platform.permission_watch()
+    current = watch.current_grants()
     if current is None:
         return baseline
     if baseline:
-        for service_label, client in tcc.diff_grants(baseline, current):
+        for service_label, client in watch.diff_grants(baseline, current):
             ctx["store"].alert(
-                ctx["device_id"], "critical", "tcc-watch",
+                ctx["device_id"], "critical",
+                f"{watch.LABEL.lower()}-watch",
                 f"New {service_label} permission: {client}",
                 f"{client} just gained {service_label} permission. "
-                "Screen-share scams only work after this grant exists. "
-                "If you did not just approve this in System Settings, "
-                "revoke it in System Settings → Privacy & Security.",
-                [f"TCC grant appeared: {client} → {service_label}."])
+                f"{watch.GRANT_CONTEXT} "
+                f"{watch.REVOKE_GUIDANCE}",
+                [f"{watch.LABEL} grant appeared: {client} → "
+                 f"{service_label}."])
     return current
 
 
@@ -149,8 +155,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Risk score: {score}/100")
         for n in notes:
             print(f"  - {n}")
-        print(f"ClamAV: {ClamAv().status()}")
-        print(f"TCC watch: {tcc.status()}")
+        print(f"ClamAV: {sw_platform.av_engine().status()}")
+        watch = sw_platform.permission_watch()
+        print(f"{watch.LABEL} watch: {watch.status()}")
         for row in ctx["feeds"].feed_status():
             when = ("never" if row["last_fetched"] is None else
                     time.strftime("%Y-%m-%d %H:%M",
@@ -186,11 +193,13 @@ def main(argv: list[str] | None = None) -> int:
                 watcher.scan_once()
                 connection_tick(ctx)
                 baseline = tcc_tick(ctx, baseline)
-                # Regenerate the pf anchor (dry-run until Mac install).
-                rules = render_anchor_rules(ctx["policies"].to_pf_table_entries())
-                anchor = config.data_dir / "sentinelwall.anchor"
+                # Regenerate the firewall artifact (pf anchor on
+                # macOS, netsh entries on Windows; dry-run until the
+                # on-machine install step enables apply, with admin).
+                rules = sw_platform.render_firewall_rules(ctx["policies"])
+                anchor = config.data_dir / sw_platform.firewall_artifact_name()
                 anchor.write_text(rules)
-                PfDriver().apply(str(anchor), apply=False)
+                sw_platform.firewall_driver().apply(str(anchor), apply=False)
                 time.sleep(10)
         except KeyboardInterrupt:
             sinkhole.stop()

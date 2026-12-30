@@ -1,15 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  SentinelWall UTM — MSIX package manifest TEMPLATE (Stage 6
-  groundwork). Unified Threat Management.
+  SentinelWall UTM — MSIX package manifest (Wave 2, December 29,
+  2026). Unified Threat Management.
 
-  THIS IS A SKELETON, NOT A SUBMITTABLE PACKAGE. Every value wrapped
-  in __DOUBLE_UNDERSCORES__ is a placeholder that must be replaced
-  with the real value from the owner's Microsoft Partner Center
-  account at packaging time. The Windows engine itself is Wave 2
-  scope; this template exists so the Store path is mapped, not so
-  anyone can submit today. See MSIX.md in this folder and
-  docs/DISTRIBUTION.md for the full requirements and honest gates.
+  The Windows application itself is BUILT (the platform layer in
+  sentinelwall/platform/, the launcher SentinelWall.cmd +
+  sentinelwall_launcher.py, install/uninstall scripts — see
+  README.md in this folder). This manifest carries the real values
+  that exist today: product name, version (from
+  sentinelwall/__init__.py __version__), publisher display name,
+  and the real application entry point.
+
+  The ONLY placeholders left are the two store-identity values that
+  cannot exist until the owner reserves the app name in Microsoft
+  Partner Center — they are wrapped in __DOUBLE_UNDERSCORES__ and
+  marked below. Everything else is real. Logo assets are produced
+  at packaging time (MSIX.md). See docs/DISTRIBUTION.md for the
+  full requirements and honest gates.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -20,15 +27,15 @@
   <!-- Identity values come from Partner Center once the app name is
        reserved; Publisher must match the Partner Center publisher
        certificate subject EXACTLY or the Store will reject the
-       package. -->
+       package. PLACEHOLDERS — owner-supplied at packaging time. -->
   <Identity
     Name="__PARTNER_CENTER_PACKAGE_IDENTITY_NAME__"
     Publisher="CN=__PARTNER_CENTER_PUBLISHER_ID__"
-    Version="__VERSION_0.0.0.0__" />
+    Version="0.2.0.0" />
 
   <Properties>
     <DisplayName>SentinelWall UTM</DisplayName>
-    <PublisherDisplayName>__PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
+    <PublisherDisplayName>Tope Badejo</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
@@ -43,8 +50,13 @@
   </Resources>
 
   <Applications>
+    <!-- The entry point is the real Windows launcher staged by
+         build_windows_app.py: SentinelWall.cmd starts
+         sentinelwall_launcher.py under pythonw.exe (no console
+         window). At MSIX packaging time the packaged Python
+         runtime decision in MSIX.md applies. -->
     <Application Id="SentinelWall"
-                 Executable="__WAVE2_WINDOWS_AGENT_EXECUTABLE__"
+                 Executable="SentinelWall.cmd"
                  EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="SentinelWall UTM"

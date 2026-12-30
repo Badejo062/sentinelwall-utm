@@ -11,14 +11,15 @@ on a real machine is easy to audit and easy to remove:
         policies.json       per-device policy rules
         logs/               agent log files
 
-Default data dir: ~/Library/Application Support/SentinelWall on macOS,
-~/.sentinelwall elsewhere. Override with SENTINELWALL_HOME.
+Default data dir: ~/Library/Application Support/SentinelWall on
+macOS, %LOCALAPPDATA%\\SentinelWall on Windows, ~/.sentinelwall
+elsewhere (sentinelwall.platform.data_dir). Override with
+SENTINELWALL_HOME.
 """
 
 from __future__ import annotations
 
 import os
-import platform
 from pathlib import Path
 
 
@@ -26,9 +27,9 @@ def default_data_dir() -> Path:
     env = os.environ.get("SENTINELWALL_HOME")
     if env:
         return Path(env).expanduser()
-    if platform.system() == "Darwin":
-        return Path.home() / "Library" / "Application Support" / "SentinelWall"
-    return Path.home() / ".sentinelwall"
+    from .platform import data_dir
+
+    return data_dir()
 
 
 class Config:

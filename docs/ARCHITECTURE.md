@@ -3,7 +3,8 @@
 **Unified Threat Management**
 
 **Project Manager:** Tope Badejo
-**Version:** 1.1 — December 29, 2026 (§6 packaging layer added)
+**Version:** 1.2 — December 29, 2026 (§6 packaging layer added in
+1.1; §9 platform layer / Wave 2 Windows application added)
 
 ## 1. System Overview
 
@@ -41,7 +42,7 @@ enforcement onto the device itself.
 
 ## 3. Engines
 
-### 3.1 Firewall driver (pf)
+### 3.1 Firewall driver (pf on macOS; netsh on Windows)
 
 The agent owns a single pf anchor, `com.sentinelwall`, loaded from its
 own anchor file with `pfctl`; Apple's base `pf.conf` is never edited.
@@ -49,7 +50,12 @@ A launch daemon re-applies the anchor at boot, and the agent self-checks
 for rule drift on heartbeat (risk R-01). Rule generation is a pure
 function of the policy set and is unit-tested; applying rules requires
 macOS, `pfctl`, and administrator rights, and otherwise runs in dry-run
-mode that reports the exact commands it would execute.
+mode that reports the exact commands it would execute. The Windows
+counterpart (§9) generates `netsh advfirewall` commands under the same
+contract — pure generation, dry-run by default, elevated apply only —
+with one honest difference: netsh cannot block by hostname, so hostname
+entries are enforced by the DNS sinkhole on Windows and the generated
+script says so.
 
 ### 3.2 DNS sinkhole
 
@@ -91,7 +97,10 @@ indicator types (name pattern, bundle ID, signer team ID, install
 path); a single string never convicts, because tenant-specific instance
 names vary. TCC data is read-only: the agent can observe and alert on
 grants but cannot revoke them; revocation is the owner's action in
-System Settings.
+System Settings. On Windows the same watch reads the ConsentStore
+registry records (camera, microphone, location, screen capture) with
+the same read-only diffing contract and the same honesty about its
+limits (§9).
 
 ### 3.5 Quarantine vault
 
@@ -175,11 +184,13 @@ that identity. With a profile present, the app opens straight to the
 dashboard. The profile is a local JSON file; Wave 1 has no account
 server.
 
-**Windows groundwork.** `app/windows/` holds a layout assembler that
-stages the identical source layout beside a `.cmd` launcher, and a
-plan document. It is groundwork for Wave 2 — which builds the
-Windows agent as an application from the start — and is labeled as
-such everywhere it appears; it produces no installer.
+**Windows application.** `app/windows/` holds the Wave 2 Windows
+build: an assembler that stages the shared engine beside the Windows
+entry points (`SentinelWall.cmd`, a pythonw no-console launcher,
+per-user install/uninstall PowerShell scripts, and the MSIX
+manifest). Install is per-user with a Startup-folder auto-start
+entry — the LaunchAgent counterpart. See §9 for the platform layer
+the Windows engines live behind.
 
 **Packaging limits.** Direct-download distribution without an Apple
 Developer ID means the first open requires the standard right-click →
@@ -263,6 +274,73 @@ kernel-grade blocking, and does not protect other devices on a network
 from a laptop agent. A machine already compromised with administrator
 rights before installation can evade user-level observation. These
 limits are stated in the console itself, not only in this document.
+
+## 9. Platform Layer — Wave 2: The Windows Application
+
+Wave 2 (December 29, 2026) adds Windows as an application from the
+start (DEC-05), under the dual-platform parity gate (DEC-02). All
+platform-specific capability now sits behind one dispatch layer,
+`sentinelwall/platform/`: callers (agent, console, enforcement) ask
+the layer for an engine and never name a platform tool themselves.
+Selection reads `sys.platform` at call time, and every dispatch
+function accepts an explicit platform name so the Windows
+implementations are testable on any host with recorded fixtures.
+
+Behind the shared interfaces, the Windows implementations are:
+
+- **Identity** — the MachineGuid registry value
+  (`HKLM\SOFTWARE\Microsoft\Cryptography`), read through an
+  injectable reader, feeding the same enrollment contract and the
+  same DEC-07 masking as the macOS hardware UUID.
+- **Firewall** — a netsh advfirewall driver with the PfDriver
+  contract: pure command generation (delete-then-add, inbound and
+  outbound), dry-run by default, apply only on Windows with netsh
+  present, read-back of the live SentinelWall rules. Rule changes
+  need an elevated prompt; the driver never elevates itself.
+  Hostname entries cannot be expressed in netsh and are enforced
+  by the DNS sinkhole instead — the generated script says so in
+  comments rather than pretending a rule exists.
+- **Connection monitor** — `netstat -ano` rows joined with
+  `tasklist /fo csv` process names, producing the identical
+  Connection record shape as the lsof parser (listeners excluded;
+  the user field is honestly empty, because netstat has no owner
+  column), feeding the same RAT-relay and port-scan detections.
+- **DNS sinkhole** — the resolver is platform-neutral wire-format
+  code and is reused unchanged; the platform layer adds the
+  Windows resolver read-back (`ipconfig /all`) and the Windows
+  DNS-pointing steps in the enforcement checklist.
+- **Antivirus** — ClamAV detected at its standard Windows install
+  paths behind the ClamAv interface, plus a read-only Windows
+  Defender status parsed from `Get-MpComputerStatus` JSON.
+  SentinelWall reads Defender's state; it never changes a Defender
+  setting. Absence of either engine is reported, never papered
+  over.
+- **Permission watch** — the ConsentStore watch: read-only diffing
+  of the current user's CapabilityAccessManager ConsentStore
+  records for camera, microphone, location, and screen capture,
+  behind the TCC watch's contract (same status/diff shape, its own
+  labels and Settings guidance). Its limits are stated in code and
+  console copy: current-user records only, read-only, and the
+  absence of a record is not proof an app never accessed a device.
+- **VPN** — WireGuard located on PATH or in its standard install
+  directory. Windows has no `wg-quick`: tunnels are installed and
+  removed as Windows services via `wireguard.exe
+  /installtunnelservice` and `/uninstalltunnelservice`, with the
+  same refusal honesty as macOS (the exact command is returned for
+  an elevated prompt; the word "sudo" never appears). The
+  kill-switch preview remains a macOS pf generation and is labeled
+  as not loading on Windows.
+- **Paths** — data in `%LOCALAPPDATA%\SentinelWall`; the installed
+  application in `%LOCALAPPDATA%\Programs\SentinelWall` (per-user,
+  no administrator rights), with a Startup-folder entry as the
+  auto-start mechanism.
+
+The shared test suite covers both platforms — the Windows logic
+through fixtures and injected fakes — and is green in the build
+sandbox (180 Python tests). Parity under DEC-02 is a stronger
+claim: the same suite must pass on the owner's actual Windows
+machine. That run is still pending and is Wave 2's exit criterion;
+this document does not claim it.
 
 ## References
 

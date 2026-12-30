@@ -23,10 +23,12 @@ Ready today, with no one's paid account:
 - A drag-to-Applications disk image (`app/make_dmg.sh`): the
   install story is *open the image → drag SentinelWall into
   Applications → open the app → sign in*.
-- Windows packaging groundwork: layout assembler, an MSIX manifest
-  template with placeholders clearly marked, and the packaging
-  steps (`app/windows/`). The Windows engine itself is Wave 2
-  scope and does not exist yet.
+- The Windows application (Wave 2, built December 29, 2026): a
+  staging assembler, a per-user install/uninstall pair
+  (`install_windows.ps1` / `uninstall_windows.ps1`, no admin, with
+  Startup-folder auto-start), a pythonw launcher, and an MSIX
+  manifest carrying real values with only the two Partner Center
+  identity placeholders marked (`app/windows/`).
 
 ## 2. macOS — Direct Download (the Guaranteed Route)
 
@@ -87,8 +89,9 @@ the Microsoft Store:
 2. Reserve the name "SentinelWall UTM" in Partner Center; the
    package identity and publisher ID issued there fill the
    placeholders in `app/windows/AppxManifest.xml`.
-3. Build the Windows application (Wave 2), package it as MSIX
-   (`app/windows/MSIX.md`), and upload.
+3. Package the Windows application (Wave 2 — built December 29,
+   2026) as MSIX on a Windows machine (`app/windows/MSIX.md`),
+   and upload.
 4. **The Store signs the package** with the publisher certificate;
    no local code-signing certificate purchase is needed for Store
    distribution.
@@ -101,10 +104,13 @@ the Microsoft Store:
   full-trust execution, and network/packet-filtering capabilities
   beyond a normal app's. Restricted capabilities require written
   justification during submission and can be refused.
-- The Windows engine does not exist yet (Wave 2). There is
-  nothing submittable today, and this document does not pretend
-  otherwise: what exists is groundwork — manifest template,
-  packaging steps, and this checklist.
+- The Windows application exists (Wave 2, built December 29,
+  2026), but there is still nothing submittable today, and this
+  document does not pretend otherwise: what remains is the
+  Partner Center identity (the manifest's only two placeholders),
+  the logo assets, a packaged Python runtime decision, and the
+  `makeappx.exe` packaging step itself, which runs on a Windows
+  machine.
 
 ## 4. Auto-Update
 
@@ -119,8 +125,12 @@ the Microsoft Store:
   install means installing the newer disk image over the old app;
   the data directory (device record, vault, settings) is separate
   from the app bundle and survives replacement.
-- **Direct-download Windows** (if ever offered beside the Store):
-  the equivalent updater decision is deferred to Wave 2.
+- **Direct-download Windows:** the direct install exists (Wave 2:
+  `install_windows.ps1`). No updater framework is built for it;
+  updating means running the newer staging tree's
+  `install_windows.ps1` over the old install — the data directory
+  (`%LOCALAPPDATA%\SentinelWall`) is separate from the program
+  files and survives, exactly as on macOS.
 
 ## 5. Store-Readiness Checklists
 
@@ -156,7 +166,7 @@ the Microsoft Store:
 | Signing | By the Store, with the publisher certificate |
 | Entitlements | Restricted capabilities (full trust; network filtering) need justification at submission |
 | Review risks | Certification + restricted-capability review; refusal possible |
-| What we can submit when | After Wave 2 produces a Windows application and the manifest placeholders are filled from Partner Center |
+| What we can submit when | The Windows application is built (Wave 2); submittable after the Partner Center identity fills the manifest's two placeholders, logo assets exist, and the package is built with makeappx.exe on the owner's Windows machine |
 
 ## References
 

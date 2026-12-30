@@ -265,8 +265,11 @@ class TestWindowsStub(unittest.TestCase):
             self.assertTrue((out / "sentinelwall/agent.py").exists())
             self.assertTrue((out / "console/app.py").exists())
             self.assertTrue((out / "SentinelWall.cmd").exists())
-            self.assertIn("groundwork",
-                          (out / "VERSION.txt").read_text().lower())
+            # Wave 2: the staged build is the real Windows
+            # application, not the Stage-6 groundwork stub.
+            version_txt = (out / "VERSION.txt").read_text()
+            self.assertIn("Wave 2", version_txt)
+            self.assertNotIn("groundwork", version_txt.lower())
             self.assertFalse(list(out.rglob("__pycache__")))
 
 

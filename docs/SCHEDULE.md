@@ -55,6 +55,24 @@ parity), the Mac activation steps (ClamAV install, abuse.ch
 account, pf/DNS admin steps), the store accounts in
 docs/DISTRIBUTION.md, and the Stage 5 deployment decision.
 
+## Schedule Addendum (December 29, 2026 — Wave 2: The Windows Application)
+
+Later on December 29, 2026, under the owner's "keep building
+massively" direction, Wave 2 was built in the workspace: the
+platform layer, the Windows engines behind the shared interfaces,
+the console's Windows dispatch, and the real Windows packaging in
+`app/windows/`. The plan of record above is NOT re-baselined.
+Test evidence: 180 Python tests passing in the build sandbox
+(122 prior + 58 new) plus the 8/8 Node tests, unchanged. **Wave
+2's exit criterion is unchanged and still open: the DEC-02 parity
+run — the same suite passing on the owner's actual Windows
+machine, with the install/sign-in/auto-start verification steps —
+happens in an owner session and has not happened yet.** Also
+still owner-gated and unchanged: the Mac activation steps, the
+store accounts in docs/DISTRIBUTION.md (Partner Center identity
+values are the only remaining MSIX placeholders), and the Stage 5
+deployment decision.
+
 ## Gantt (Plan of Record)
 
 ```

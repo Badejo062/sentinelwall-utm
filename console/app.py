@@ -30,8 +30,8 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sentinelwall import PRODUCT_FULL, PRODUCT_NAME  # noqa: E402
+from sentinelwall import platform as sw_platform  # noqa: E402
 from sentinelwall.agent import risk_score  # noqa: E402
-from sentinelwall.av import ClamAv  # noqa: E402
 from sentinelwall.config import Config  # noqa: E402
 from sentinelwall import firstrun  # noqa: E402
 from sentinelwall import compliance as compliance_mod  # noqa: E402
@@ -45,13 +45,24 @@ from sentinelwall.feedkeys import FeedKeys  # noqa: E402
 from sentinelwall.hashcheck import HashChecker  # noqa: E402
 from sentinelwall.masking import mask_device_id, mask_ip, mask_mac  # noqa: E402
 from sentinelwall.scanner import FolderWatcher, ScanPipeline  # noqa: E402
-from sentinelwall.vpn import ADMIN_NOTE, VpnManager  # noqa: E402
+from sentinelwall.vpn import ADMIN_NOTE, ADMIN_NOTE_WINDOWS, VpnManager  # noqa: E402
 from sentinelwall.enrollment import enroll  # noqa: E402
 from sentinelwall.feeds import FeedManager  # noqa: E402
 from sentinelwall.policy import PolicySet, parse_natural_rule, PolicyParseError  # noqa: E402
 from sentinelwall.quarantine import Vault  # noqa: E402
 from sentinelwall.store import Store  # noqa: E402
-from sentinelwall import tcc  # noqa: E402
+
+# Platform engines (Wave 2): the same console serves macOS and
+# Windows — the platform layer picks the implementations (pf/TCC/
+# ClamAV vs netsh/ConsentStore/ClamAV+Defender). The platform is a
+# property of the machine the console runs on, so these are resolved
+# once, here.
+WATCH = sw_platform.permission_watch()
+ON_WINDOWS = sw_platform.is_windows()
+
+
+def av_engine():
+    return sw_platform.av_engine()
 
 CSS = """
 body { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
@@ -236,8 +247,8 @@ and starts automatically at login.</p></div>
 <tr><th>MAC address</th><td><code id="id-mac">{esc(mask_mac(d['mac']))}</code></td></tr>
 <tr><th>IP addresses</th><td><code id="id-ips">{esc(masked_ips)}</code></td></tr>
 <tr><th>Enrolled</th><td>{fmt_ts(d['enrolled_at'])}</td></tr>
-<tr><th>ClamAV</th><td>{esc(ClamAv().status())}</td></tr>
-<tr><th>Permission (TCC) watch</th><td>{esc(tcc.status())}</td></tr>
+<tr><th>ClamAV</th><td>{esc(av_engine().status())}</td></tr>
+<tr><th>Permission ({esc(WATCH.LABEL)}) watch</th><td>{esc(WATCH.status())}</td></tr>
 </table>
 <p><button type="button" id="reveal-btn">Show full details</button>
 <span class="muted">Device ID, MAC address, and IP addresses are
@@ -327,7 +338,7 @@ def page_policies(msg: str = "") -> bytes:
 <div class="card"><h2>Per-device policies — this device</h2>
 <p>{esc(msg)}</p>
 <form method="post" action="/policies/add">
-<input type="text" name="rule" placeholder="block facebook.com on this mac">
+<input type="text" name="rule" placeholder="block facebook.com on this computer">
 <button type="submit">Apply rule</button></form>
 <p class="muted">Plain-language rules compile to real DNS + firewall
 entries. Grammar: <code>block &lt;domain&gt;</code>,
@@ -356,6 +367,7 @@ succeeded. Run <code>python -m sentinelwall.agent update-feeds</code>
 
 
 def page_vpn(msg: str = "", extra: str = "") -> bytes:
+    admin_note = ADMIN_NOTE_WINDOWS if ON_WINDOWS else ADMIN_NOTE
     status = CTX.vpn.status()
     tools = status["tools"]
     tools_txt = ("installed" if tools["installed"] else
@@ -399,7 +411,7 @@ def page_vpn(msg: str = "", extra: str = "") -> bytes:
 </table>
 <p class="muted">State comes from the machine's real WireGuard
 interfaces (<code>wg show</code>): “connected” is shown only with a
-live interface and a recent handshake. {esc(ADMIN_NOTE)}</p></div>
+live interface and a recent handshake. {esc(admin_note)}</p></div>
 <div class="card"><h2>Imported configurations</h2>
 <table><tr><th>Name</th><th>Server (endpoint)</th><th>Allowed IPs</th>
 <th>Actions</th></tr>{rows}</table>
@@ -419,7 +431,7 @@ shown back here, and never leaves this machine.</p></div>"""
 
 
 def page_antivirus(msg: str = "", scan_results: list | None = None) -> bytes:
-    clam = ClamAv()
+    clam = av_engine()
     version = clam.version()
     sig = clam.signature_status()
     if version:
@@ -447,14 +459,47 @@ freshest is {sig['freshest_age_days']:.1f} day(s) old.</p>
         scan_html = (f"<p>Scan finished — {len(scan_results)} file(s) "
                      f"checked. {esc(summary or 'nothing to report')}."
                      "</p>")
+    defender_html = ""
+    if ON_WINDOWS and hasattr(clam, "defender"):
+        defender = clam.defender()
+        if defender["state"] == "available":
+            def yn(value):
+                return "on" if value else "off"
+
+            defender_html = f"""
+<h3>Windows Defender (built into Windows — read-only)</h3>
+<table>
+<tr><th>Antivirus</th><td>{yn(defender['antivirus_enabled'])}</td></tr>
+<tr><th>Real-time protection</th><td>{yn(defender['realtime_protection_enabled'])}</td></tr>
+<tr><th>Behavior monitoring</th><td>{yn(defender['behavior_monitor_enabled'])}</td></tr>
+<tr><th>Network inspection (NIS)</th><td>{yn(defender['nis_enabled'])}</td></tr>
+<tr><th>Signature version</th><td>{esc(defender['signature_version'] or '—')}</td></tr>
+<tr><th>Signatures last updated</th><td>{esc(defender['signature_last_updated'] or '—')}</td></tr>
+</table>
+<p class="muted">Read live from Get-MpComputerStatus.
+SentinelWall only reads Defender's status — it never changes a
+Defender setting.</p>"""
+        else:
+            defender_html = (f"<h3>Windows Defender</h3><p>"
+                             f"{esc(defender['reason'])}</p>")
+    title = ("Antivirus — ClamAV & Windows Defender" if ON_WINDOWS
+             else "Antivirus — ClamAV")
+    install_note = (
+        "Installing ClamAV itself is an owner step (the ClamAV for "
+        "Windows installer); SentinelWall does not install system "
+        "software." if ON_WINDOWS else
+        "Installing ClamAV itself is an owner step on the Mac "
+        "(Homebrew or the ClamAV installer); SentinelWall does not "
+        "install system software.")
     body = f"""
-<div class="card"><h2>Antivirus — ClamAV</h2>
+<div class="card"><h2>{esc(title)}</h2>
 <p>{esc(msg)}</p>
 <table>
 <tr><th>Engine</th><td>{esc(clam.status())}</td></tr>
 <tr><th>Version</th><td>{version_txt}</td></tr>
 </table>
 {sig_html}
+{defender_html}
 {scan_html}
 <form method="post" action="/antivirus/scan" style="display:inline">
 <button type="submit">Scan watched folders now</button></form>
@@ -464,9 +509,7 @@ freshest is {sig['freshest_age_days']:.1f} day(s) old.</p>
 structure → RAT match → ClamAV) over Downloads, Desktop, and
 Documents. When ClamAV is not installed the page says so and the
 other layers still run — absence is a status, never a silent
-pass. Installing ClamAV itself is an owner step on the Mac
-(Homebrew or the ClamAV installer); SentinelWall does not install
-system software.</p></div>"""
+pass. {esc(install_note)}</p></div>"""
     return layout("Antivirus", body)
 
 
@@ -492,15 +535,16 @@ def page_enforcement() -> bytes:
 <table><tr><th>Step</th><th>State</th><th>What the machine says</th>
 </tr>{rows}</table>
 <p class="muted">Every state above is read back from the machine
-(live pf anchor, real resolver configuration) — not assumed from
-the fact that rules were generated. Steps that need administrator
-rights show the exact action; SentinelWall never runs sudo
-itself.</p></div>
+(live firewall rules, real resolver configuration) — not assumed
+from the fact that rules were generated. Steps that need
+administrator rights show the exact action; SentinelWall never
+runs sudo or elevates itself.</p></div>
 <div class="card"><h2>Generated firewall rules (preview)</h2>
 <pre>{esc(panel['expected_rules'])}</pre>
-<p class="muted">These are the rules your current policies generate
-for the com.sentinelwall anchor. Preview only — loading them is the
-admin step in the checklist.</p></div>"""
+<p class="muted">These are the rules your current policies
+generate for this platform's firewall (the com.sentinelwall pf
+anchor on macOS; netsh advfirewall commands on Windows). Preview
+only — loading them is the admin step in the checklist.</p></div>"""
     return layout("Enforcement", body)
 
 
@@ -770,7 +814,7 @@ registration record (cached for a week). Nothing else is sent.</p>
 
 
 def _compliance_state() -> dict:
-    clam = ClamAv()
+    clam = av_engine()
     feed_rows = CTX.feeds.feed_status()
     score, _notes = risk_score({"feeds": CTX.feeds, "store": CTX.store})
     return {
@@ -779,7 +823,7 @@ def _compliance_state() -> dict:
         "feeds_current": sum(1 for r in feed_rows
                              if r["state"] == "current"),
         "feeds_total": len(feed_rows),
-        "tcc_available": tcc.current_grants() is not None,
+        "tcc_available": WATCH.current_grants() is not None,
         "firewall_state": enforcement.firewall_state()["state"],
         "dns_state": enforcement.dns_state()["state"],
         "vpn_state": CTX.vpn.status()["state"],
@@ -959,7 +1003,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/antivirus/scan":
             pipeline = ScanPipeline(
                 CTX.store, CTX.vault,
-                HashChecker(CTX.feeds.load_hash_set()), ClamAv(),
+                HashChecker(CTX.feeds.load_hash_set()), av_engine(),
                 CTX.device_id)
             watcher = FolderWatcher(pipeline, CTX.config.watch_folders)
             results = watcher.scan_once()
@@ -968,7 +1012,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(page_antivirus("Scan complete.", results))
             return
         if path == "/antivirus/update":
-            result = ClamAv().update_signatures()
+            result = av_engine().update_signatures()
             msg = ("Signatures updated." if result["ok"] else
                    f"Signature update did not complete: {result['reason']}")
             self._send(page_antivirus(msg))
@@ -1116,8 +1160,10 @@ class Handler(BaseHTTPRequestHandler):
                 msg = f"{verb.capitalize()} did not complete: " \
                       f"{result['reason']}"
                 if result.get("command"):
+                    where = ("in an elevated Command Prompt"
+                             if ON_WINDOWS else "in Terminal")
                     msg += f" Admin step: run `{result['command']}` " \
-                           "in Terminal."
+                           f"{where}."
             self._send(page_vpn(msg))
             return
         if path == "/vpn/remove":
@@ -1141,8 +1187,10 @@ class Handler(BaseHTTPRequestHandler):
                          "nothing loaded)</h3><pre>" +
                          esc(preview["rules"]) + "</pre>"
                          f"<p class='muted'>{esc(preview['reason'])} "
-                         "Loading rules into pf is an admin step on "
-                         "the Mac install.</p>")
+                         + esc(preview.get(
+                             "note",
+                             "Loading rules into pf is an admin step "
+                             "on the Mac install.")) + "</p>")
                 self._send(page_vpn("", extra))
             else:
                 self._send(page_vpn(preview["reason"]))

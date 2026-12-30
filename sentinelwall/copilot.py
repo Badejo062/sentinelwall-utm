@@ -48,6 +48,14 @@ _ENGINE_HELP = {
          "it: System Settings → Privacy & Security.",
          "Screen-share scams only work after this grant exists — "
          "treat an unexpected grant as urgent."]),
+    "consentstore-watch": (
+        "An app gained a sensitive Windows permission (camera, "
+        "microphone, location, or screen capture) in the "
+        "ConsentStore records.",
+        ["If you did not just approve this in Settings, revoke it: "
+         "Settings → Privacy & security → App permissions.",
+         "Remote-access scams ask for exactly these permissions — "
+         "treat an unexpected grant as urgent."]),
     "ids": (
         "Network behaviour matched an intrusion-detection pattern.",
         ["Note which process and destination the evidence names.",
