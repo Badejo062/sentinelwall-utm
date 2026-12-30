@@ -97,6 +97,36 @@ Stage 5 deployment decision. docs/DISTRIBUTION.md is unaffected
 by this wave: nothing about packaging, signing, or store
 readiness changed.
 
+## Schedule Addendum (December 30, 2026 — DEC-10: Massive Upgrade Wave)
+
+Under the owner's December 29, 2026 direction ("keep building
+massively… the VPN is not fully built… deep research, deep
+thought… build things I didn't even mention that it needs… very
+good design and interface… before I come back"), the DEC-10 wave
+was built in the workspace after a benchmark pass over the 2026
+consoles and VPN experiences of Sophos Home/XGS, FortiClient/
+FortiGate, Zyxel Nebula + SecuReporter, Bitdefender,
+Malwarebytes, Cloudflare WARP/One Client, and Tailscale
+(findings in the build-plan addendum). Shipped: the Plugin
+Center with server-enforced module toggles; VPN depth (peer
+management, stale-handshake alerts, the auto-reconnect watchdog,
+transfer statistics, hand-off card export); scheduled
+diagnostics and the weekly security report with daily risk
+snapshots; backup & restore with secrets excluded by design; a
+console-wide design system pass with real-data dashboard charts
+and a dismissible first-run tour; and two new diagnostics checks
+(DNS leak, update check). Version 0.3.0. The plan of record
+above is NOT re-baselined. Test evidence: 253 Python tests
+passing in the build sandbox (227 prior + 26 new) plus the 8/8
+Node tests, unchanged. **Unchanged exit criteria, stated
+plainly: the DEC-09 field proof (a demonstrated real WireGuard
+handshake on the owner's machines) and the DEC-02 Windows parity
+run remain owner-session work and are still outstanding; the
+hosted console remains built and NOT deployed; the Mac
+activation steps (app Full Disk Access, the abuse.ch Auth-Key,
+ClamAV install, the pf/DNS admin steps) remain the path from
+70/100 to 100.**
+
 ## Gantt (Plan of Record)
 
 ```

@@ -173,7 +173,7 @@ class TestScripts(unittest.TestCase):
         self.assertEqual(plist["CFBundleIdentifier"],
                          "com.topebadejo.sentinelwall")
         self.assertEqual(plist["CFBundleExecutable"], "SentinelWall")
-        self.assertEqual(plist["CFBundleShortVersionString"], "0.2.0")
+        self.assertEqual(plist["CFBundleShortVersionString"], "0.3.0")
 
     def test_build_dry_run_writes_nothing(self):
         out = self.tmp / "SentinelWall.app"

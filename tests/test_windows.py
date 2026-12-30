@@ -839,7 +839,7 @@ class TestWindowsPackaging(unittest.TestCase):
     def test_manifest_real_values_only_store_placeholders(self):
         text = (WIN_DIR / "AppxManifest.xml").read_text()
         self.assertIn('Executable="SentinelWall.cmd"', text)
-        self.assertIn('Version="0.2.0.0"', text)
+        self.assertIn('Version="0.3.0.0"', text)
         self.assertIn("Tope Badejo", text)
         self.assertIn("__PARTNER_CENTER_PACKAGE_IDENTITY_NAME__", text)
         self.assertIn("__PARTNER_CENTER_PUBLISHER_ID__", text)

@@ -34,7 +34,15 @@ values). The shared suite is green in the build sandbox; **the
 DEC-02 parity run on the owner's actual Windows machine is still
 pending and is the wave's exit criterion — parity is not claimed
 until the same suite passes there.**
-**Tests:** 227 Python tests passing, plus 8 Node tests for the
+**DEC-10 — the massive upgrade wave — was built Dec 30, 2026**
+(owner direction: "keep building massively… deep research, deep
+thought"): Plugin Center with server-enforced module toggles,
+VPN depth (peer management, stale-handshake alerts, watchdog,
+hand-off card), scheduled diagnostics + weekly report + daily
+risk snapshots, backup & restore with secrets excluded, a
+console design system pass, and DNS-leak + update diagnostics.
+Version 0.3.0.
+**Tests:** 253 Python tests passing, plus 8 Node tests for the
 hosted-console functions.
 **Cost to build and run Waves 1–4:** $0 (open source + free feeds).
 
@@ -144,6 +152,33 @@ Documents follow APA style (7th edition) per the project style guide.
   vault, feeds, enrollment, policy loader, DNS parser, and console
   POST handling against corrupt files and malformed input, each
   fix covered by tests (see docs/LIVING_RECORD.md).
+- **Massive upgrade wave (DEC-10, version 0.3.0)** — a **Plugin
+  Center** lists every module that exists (copilot, scam watch,
+  honeypot importer, replay, compliance snapshots, hosted sync,
+  scheduled diagnostics) with its real status and an on/off
+  switch the server actually enforces — a disabled module's pages
+  and actions refuse, they are not just hidden. The VPN gained
+  **peer management** (add/remove peers, per-peer allowed IPs,
+  last-handshake age and transfer counters read live from
+  `wg show`), **stale-handshake alerts** and an **auto-reconnect
+  watchdog** whose every attempt is audit-logged with its real
+  outcome, and a one-click **hand-off card** export (public key
+  only — never a private key). **Scheduled diagnostics** run the
+  full check suite on an owner-set cadence and alert once on
+  failure; the **Weekly Security Report** page (and Markdown
+  export) is computed only from the device's own records, now
+  including a daily **risk-score trend** the agent records from
+  DEC-10 onward. **Backup & restore** exports the install's
+  record as a zip with a manifest — feed keys, VPN private keys,
+  device tokens, and quarantined files are excluded by design —
+  and restores only into a fresh install. The console got one
+  design system (tokens, cards, badges, real-data dashboard
+  charts, designed empty states, keyboard focus basics) and a
+  first-run tour card that dismisses permanently. Diagnostics
+  gained a **DNS-leak check** (are queries really going through
+  the sinkhole?) and an **update check** against the repo's
+  version manifest that reports "cannot check" when offline
+  instead of guessing "up to date."
 
 ## Honest limits (also stated in the console)
 
@@ -274,4 +309,9 @@ criterion) · Wave 3 — Cowrie honeypot + attack replay
 compliance snapshots (built Dec 29, 2026) · Wave 5 — Hosted central
 console (built Dec 29, 2026; deployment is the owner's decision) ·
 Stage 6 — Distribution readiness (built Dec 29, 2026; store
-accounts are the owner's purchases, per docs/DISTRIBUTION.md).
+accounts are the owner's purchases, per docs/DISTRIBUTION.md) ·
+DEC-09 — VPN completion + Diagnostics + hardening (built
+Dec 29, 2026; the real-handshake field proof is the remaining
+exit criterion) · DEC-10 — Massive upgrade wave: Plugin Center,
+VPN depth, scheduled diagnostics + weekly report, backup &
+restore, design system (built Dec 30, 2026).

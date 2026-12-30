@@ -53,8 +53,10 @@ import socket
 import struct
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
+from . import __version__
 from . import platform as sw_platform
 from .dns_sinkhole import SinkholeServer, make_query
 from .enforcement import firewall_state
@@ -97,9 +99,13 @@ class Diagnostics:
     itself runs end to end against a real store/sinkhole/vault."""
 
     def __init__(self, config, store, feeds=None, av=None,
-                 watch=None, vpn=None, fw_driver=None):
+                 watch=None, vpn=None, fw_driver=None,
+                 manifest_fetcher=None):
         self.config = config
         self.store = store
+        # DEC-10 update check: how the version manifest is read.
+        # Injectable so tests never touch the network.
+        self._manifest_fetcher = manifest_fetcher
         if feeds is None:
             from .feedkeys import FeedKeys
 
@@ -415,6 +421,113 @@ class Diagnostics:
             "idle tunnel reported as such is a healthy, honest "
             "result.", [status["detail"]])
 
+    # -- DEC-10 checks ------------------------------------------------------
+    def check_dns_leak(self) -> dict:
+        """DNS-leak check: are this machine's DNS queries actually
+        going through the local sinkhole? Reads the REAL resolver
+        state via the enforcement panel's read-back (the same one
+        the owner sees): if the system resolver does not point at
+        127.0.0.1, queries bypass the sinkhole and filtering —
+        that is a leak, reported as a fail with the resolver that
+        was found. If the read-back itself is unavailable on this
+        platform, the check says not-available; it never infers
+        protection from the sinkhole merely existing."""
+        from .enforcement import dns_state
+
+        state = dns_state()
+        if state["state"] == "pointed at sinkhole":
+            return _result(
+                "dns-leak", "DNS queries use the local sinkhole",
+                "pass",
+                "The system resolver points at 127.0.0.1, so "
+                "queries pass through the sinkhole and its "
+                "blocklists before leaving this machine.",
+                [state["detail"]])
+        if state["state"] == "not pointed at sinkhole":
+            return _result(
+                "dns-leak", "DNS queries use the local sinkhole",
+                "fail",
+                "The system resolver does NOT point at the "
+                "local sinkhole, so DNS queries bypass "
+                "SentinelWall's filtering entirely — a DNS leak. "
+                "The Enforcement page shows the admin step that "
+                "points DNS at 127.0.0.1.",
+                [state["detail"]])
+        return _result(
+            "dns-leak", "DNS queries use the local sinkhole",
+            "not-available",
+            "The resolver configuration could not be read back "
+            "on this machine, so the leak check cannot verify "
+            "where queries go: " + state["detail"])
+
+    def _fetch_manifest(self) -> dict | None:
+        """Read the version manifest: the repo's local
+        version.json first (it ships with the app), then the
+        remote manifest URL it names — only when reachable. None
+        when neither can be read (offline, no manifest shipped):
+        the check then reports 'cannot check', never 'up to
+        date'."""
+        if self._manifest_fetcher is not None:
+            return self._manifest_fetcher()
+        # The manifest ships INSIDE the package
+        # (sentinelwall/version.json) so every staged/installed
+        # copy carries it; the repo-root copy is a dev fallback.
+        here = Path(__file__).resolve().parent
+        manifest = None
+        for candidate in (here / "version.json",
+                          here.parent / "version.json"):
+            try:
+                manifest = json.loads(candidate.read_text())
+                break
+            except (OSError, json.JSONDecodeError):
+                continue
+        url = (manifest or {}).get("manifest_url") or ""
+        if url.startswith(("https://", "http://")):
+            try:
+                with urllib.request.urlopen(url, timeout=5) as resp:
+                    remote = json.loads(resp.read().decode("utf-8"))
+                if isinstance(remote, dict) \
+                        and remote.get("version"):
+                    return remote
+            except Exception:
+                pass  # offline / unreachable — local (if any) stands
+        return manifest
+
+    def check_update(self) -> dict:
+        """Update check: the running version against the newest
+        version the manifest knows about. Three honest outcomes:
+        up to date (manifest read, versions equal), update
+        available (manifest names a newer one), or cannot check
+        (no manifest could be read — offline is a state, not a
+        pass)."""
+        manifest = self._fetch_manifest()
+        if not manifest or not manifest.get("version"):
+            return _result(
+                "update", "Update check", "not-available",
+                "No version manifest could be read (the shipped "
+                "manifest is missing and the remote one is "
+                "unreachable — this machine may be offline), so "
+                "SentinelWall cannot say whether an update "
+                "exists. It does not guess 'up to date'.",
+                [f"Running version: {__version__}"])
+        latest = str(manifest["version"])
+        if latest == __version__:
+            return _result(
+                "update", "Update check", "pass",
+                f"Running {__version__}; the manifest's newest "
+                "version is the same. (The manifest is only as "
+                "current as its source — see the evidence.)",
+                [f"Running: {__version__}",
+                 f"Manifest: {latest} "
+                 f"({manifest.get('channel', 'unspecified channel')})"])
+        return _result(
+            "update", "Update check", "fail",
+            f"An update exists: the manifest names {latest}, "
+            f"this machine runs {__version__}. Updating is an "
+            "owner step (install the new package); nothing was "
+            "downloaded or installed by this check.",
+            [f"Running: {__version__}", f"Manifest: {latest}"])
+
     # -- runner -------------------------------------------------------------
     CHECKS = {"check_dns": "dns",
               "check_scanner_eicar": "scanner",
@@ -423,7 +536,9 @@ class Diagnostics:
               "check_av": "antivirus",
               "check_permission_watch": "permission-watch",
               "check_firewall": "firewall",
-              "check_vpn_honesty": "vpn"}
+              "check_vpn_honesty": "vpn",
+              "check_dns_leak": "dns-leak",
+              "check_update": "update"}
 
     def run_all(self) -> dict:
         results = []

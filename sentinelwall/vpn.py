@@ -260,11 +260,48 @@ def parse_wg_show(text: str) -> list[dict]:
                 peer["handshake_age_seconds"] = parse_handshake_age(value)
             elif key == "transfer":
                 peer["transfer"] = value
+                parsed_bytes = parse_transfer_bytes(value)
+                if parsed_bytes is not None:
+                    peer["transfer_received_bytes"] = parsed_bytes[0]
+                    peer["transfer_sent_bytes"] = parsed_bytes[1]
         elif ":" in stripped:
             key, _, value = stripped.partition(":")
             if key.strip() == "listening port":
                 current["listening_port"] = value.strip()
     return interfaces
+
+
+_TRANSFER_UNITS = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2,
+                   "GiB": 1024 ** 3, "TiB": 1024 ** 4}
+
+
+def parse_transfer_bytes(text: str) -> tuple[int, int] | None:
+    """'1.24 MiB received, 356.02 KiB sent' -> (received, sent) in
+    bytes, from `wg show`'s own counters. None when the text does
+    not carry both figures — counters are reported, never
+    estimated."""
+    match = re.match(
+        r"\s*([\d.]+)\s*(B|KiB|MiB|GiB|TiB) received,\s*"
+        r"([\d.]+)\s*(B|KiB|MiB|GiB|TiB) sent\s*$", text or "")
+    if not match:
+        return None
+    received = int(float(match.group(1))
+                   * _TRANSFER_UNITS[match.group(2)])
+    sent = int(float(match.group(3)) * _TRANSFER_UNITS[match.group(4)])
+    return received, sent
+
+
+def format_bytes(count: int | None) -> str:
+    """Human-readable byte count for the console ('—' for None)."""
+    if count is None:
+        return "—"
+    value = float(count)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{value:.0f} {unit}" if unit == "B" \
+                else f"{value:.2f} {unit}"
+        value /= 1024
+    return f"{value:.2f} TiB"
 
 
 # ---------------------------------------------------------------------------
@@ -1336,3 +1373,229 @@ class VpnManager:
                     {"name": name, "mode": mode})
         return {"ok": True, "mode": mode, "changed": True,
                 "allowed_ips": new_allowed}
+
+    # -- peer management + depth (DEC-10) -----------------------------------
+    #
+    # Benchmark consoles (Tailscale's admin console, WARP) treat
+    # peers as first-class objects: who they are, when they were
+    # last seen (handshake), how much they moved. DEC-10 adds the
+    # same depth here, from the same honest sources: configuration
+    # files for membership, `wg show` for liveness and counters.
+
+    STALE_HANDSHAKE_SECONDS = 24 * 3600
+
+    def peers(self, config_name: str) -> list[dict]:
+        """Every peer of one configuration: its public key,
+        endpoint, allowed IPs (from the stored .conf), joined with
+        the LIVE handshake age and transfer counters for that key
+        from `wg show` when the interface is up. A peer with no
+        live entry gets handshake_age_seconds=None — 'not seen',
+        never a guessed time."""
+        parsed = self._parsed(config_name)
+        if parsed is None:
+            return []
+        live: dict[str, dict] = {}
+        for iface in self.interfaces():
+            for peer in iface.get("peers", []):
+                live[peer.get("public_key", "")] = {
+                    **peer, "interface": iface["name"]}
+        out = []
+        for peer in parsed["peers"]:
+            row = {"public_key": peer.get("publickey", ""),
+                   "endpoint": peer.get("endpoint"),
+                   "allowed_ips": peer.get("allowedips", ""),
+                   "handshake_age_seconds": None,
+                   "transfer_received_bytes": None,
+                   "transfer_sent_bytes": None,
+                   "interface": None}
+            seen = live.get(row["public_key"])
+            if seen:
+                row.update({
+                    "handshake_age_seconds":
+                        seen.get("handshake_age_seconds"),
+                    "transfer_received_bytes":
+                        seen.get("transfer_received_bytes"),
+                    "transfer_sent_bytes":
+                        seen.get("transfer_sent_bytes"),
+                    "interface": seen.get("interface")})
+            out.append(row)
+        return out
+
+    def add_peer(self, config_name: str, public_key: str,
+                 allowed_ips: str, endpoint: str = "") -> dict:
+        """Append a [Peer] section to a stored configuration.
+        The key is validated as a WireGuard public key; the
+        endpoint (when given) passes the same injection guard as
+        imports. The file keeps its 0600 permissions."""
+        public_key = (public_key or "").strip()
+        if not _WG_KEY_RE.match(public_key):
+            raise ValueError("That is not a WireGuard public key "
+                             "(44 characters, base64, ending in =).")
+        allowed_ips = (allowed_ips or "").strip()
+        if not allowed_ips:
+            raise ValueError("Give the peer's AllowedIPs (the "
+                             "tunnel addresses it may use).")
+        text = self._read_config_text(config_name)
+        parsed = parse_config(text, require_endpoint=False)
+        if any(p.get("publickey") == public_key
+               for p in parsed["peers"]):
+            raise ValueError("That peer is already in this "
+                             "configuration.")
+        if endpoint:
+            validate_endpoint(endpoint)
+        section = (f"\n[Peer]\nPublicKey = {public_key}\n"
+                   f"AllowedIPs = {allowed_ips}\n")
+        if endpoint:
+            section += f"Endpoint = {endpoint}\n"
+        dest = self.dir / f"{config_name}.conf"
+        tmp = dest.with_suffix(".conf.tmp")
+        tmp.write_text(text.rstrip("\n") + "\n" + section)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, dest)
+        self._audit("vpn_peer_added", {"config": config_name})
+        return {"config": config_name,
+                "peers": self.peers(config_name)}
+
+    def remove_peer(self, config_name: str, public_key: str) -> dict:
+        """Remove one [Peer] section by public key. Refuses to
+        remove the configuration's LAST peer — a tunnel with no
+        peer is a broken file, and the honest fix is removing
+        the whole configuration."""
+        text = self._read_config_text(config_name)
+        parsed = parse_config(text, require_endpoint=False)
+        keys = [p.get("publickey") for p in parsed["peers"]]
+        if public_key not in keys:
+            raise ValueError("That peer is not in this "
+                             "configuration.")
+        if len(keys) <= 1:
+            raise ValueError("That is the configuration's only "
+                             "peer. Remove the whole configuration "
+                             "instead — a peerless tunnel file "
+                             "would be broken.")
+        # Split into sections and drop the matching [Peer] block.
+        chunks = re.split(r"(?m)^(?=\[)", text)
+        kept = []
+        for chunk in chunks:
+            if chunk.lstrip().lower().startswith("[peer]") \
+                    and public_key in chunk:
+                continue
+            kept.append(chunk)
+        dest = self.dir / f"{config_name}.conf"
+        tmp = dest.with_suffix(".conf.tmp")
+        tmp.write_text("".join(kept))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, dest)
+        self._audit("vpn_peer_removed", {"config": config_name})
+        return {"config": config_name,
+                "peers": self.peers(config_name)}
+
+    def stale_handshake_alerts(self) -> list[dict]:
+        """Raise (once, deduplicated) an alert for every peer of
+        the auto-connect configuration whose newest handshake is
+        older than 24 hours — or which has never handshaken while
+        its interface is up. Only runs when auto-connect is on:
+        that setting is the owner's statement that this tunnel is
+        supposed to be alive. Returns the alerts raised."""
+        settings = self.autoconnect_settings()
+        raised: list[dict] = []
+        if not settings["enabled"] or not settings["config"]:
+            return raised
+        if self.store is None:
+            return raised
+        open_titles = {a["title"] for a in self.store.alerts()
+                       if a["status"] == "open"}
+        for peer in self.peers(settings["config"]):
+            age = peer["handshake_age_seconds"]
+            stale = age is None or age > self.STALE_HANDSHAKE_SECONDS
+            if not stale:
+                continue
+            short = peer["public_key"][:8]
+            title = (f"VPN peer {short}… has not handshaken in "
+                     "over 24 hours")
+            if title in open_titles:
+                continue
+            age_txt = ("never (no handshake recorded)"
+                       if age is None else
+                       f"{age // 3600} hour(s)")
+            alert_id = self.store.alert(
+                self._device_record().get("device_id", ""),
+                "medium", "vpn", title,
+                "Auto-connect is on, so this tunnel is expected "
+                "to be alive — but this peer's newest handshake "
+                f"is {age_txt} old. The other machine may be "
+                "off, asleep, or unreachable; the tunnel is not "
+                "counted as connected until a fresh handshake "
+                "proves it.",
+                [f"Configuration: {settings['config']}",
+                 f"Peer public key: {short}… (truncated — public "
+                 "keys are safe to share)",
+                 f"Handshake age: {age_txt}"])
+            raised.append({"title": title, "alert_id": alert_id})
+        return raised
+
+    def watchdog_tick(self) -> dict:
+        """Auto-reconnect watchdog (DEC-10). When auto-connect is
+        on and NO tunnel interface is up, attempt the existing
+        connect path once and log the attempt in the audit log
+        with its real outcome. A privilege refusal stays a
+        refusal: it is logged, the tunnel stays down, and the
+        watchdog does not retry inside this tick. When an
+        interface IS up, the tick only refreshes the stale-peer
+        alerts — reconnecting a live interface would be churn."""
+        settings = self.autoconnect_settings()
+        if not settings["enabled"]:
+            return {"attempted": False,
+                    "reason": "Auto-connect is off; the watchdog "
+                              "only guards an auto-connect tunnel."}
+        if self.interfaces():
+            raised = self.stale_handshake_alerts()
+            return {"attempted": False,
+                    "reason": "A tunnel interface is up.",
+                    "stale_alerts": len(raised)}
+        result = self.connect(settings["config"])
+        self._audit("vpn_watchdog_attempt",
+                    {"config": settings["config"],
+                     "ok": result["ok"],
+                     "needs_admin": bool(result.get("needs_admin"))})
+        return {"attempted": True, "config": settings["config"],
+                **result}
+
+    def handoff_card(self) -> dict:
+        """This machine's public hand-off card: everything another
+        of the owner's machines needs to peer with this one —
+        public key, tunnel address, LAN endpoint hint — and
+        NOTHING private. There is no private key in this card by
+        construction (the private key is never read here)."""
+        keys = self._ensure_keypair()
+        if not keys["ok"]:
+            return {"ok": False, "reason": keys["reason"]}
+        pair_meta = self._meta().get("peer_pairs", {})
+        local_address = None
+        for pair in pair_meta.values():
+            local_address = pair.get("local_address") or local_address
+        lan = self._lan_ips()
+        card = {
+            "ok": True,
+            "machine": self._local_label(),
+            "public_key": keys["public_key"],
+            "tunnel_address": local_address,
+            "lan_endpoint": (f"{lan[0]}:{DEFAULT_LISTEN_PORT}"
+                             if lan else None),
+            "text": "",
+        }
+        lines = [
+            "# SentinelWall UTM — peer hand-off card",
+            f"# Machine: {card['machine']}",
+            f"PublicKey = {card['public_key']}",
+        ]
+        if local_address:
+            lines.append(f"AllowedIPs = {local_address}/32")
+        if card["lan_endpoint"]:
+            lines.append(f"Endpoint = {card['lan_endpoint']} "
+                         "(same network only)")
+        lines.append("# Public keys are safe to share. This card "
+                     "contains no private key — private keys are "
+                     "generated on, and never leave, their own "
+                     "machine.")
+        card["text"] = "\n".join(lines) + "\n"
+        return card

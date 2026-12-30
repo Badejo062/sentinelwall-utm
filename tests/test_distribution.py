@@ -49,7 +49,7 @@ class TestMsixTemplate(unittest.TestCase):
         self.assertIn("__PARTNER_CENTER_PACKAGE_IDENTITY_NAME__", text)
         self.assertIn("__PARTNER_CENTER_PUBLISHER_ID__", text)
         self.assertIn('Executable="SentinelWall.cmd"', text)
-        self.assertIn('Version="0.2.0.0"', text)
+        self.assertIn('Version="0.3.0.0"', text)
         self.assertIn("Tope Badejo", text)
         self.assertNotIn("__WAVE2_WINDOWS_AGENT_EXECUTABLE__", text)
         self.assertNotIn("SKELETON", text)

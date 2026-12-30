@@ -1,0 +1,1 @@
+{"channel":"local","manifest_url":"","notes":"The update check reads this shipped manifest, then the remote manifest at manifest_url when one is configured and reachable. An empty manifest_url means the check can only confirm the shipped manifest's version — it never claims more.","version":"0.3.0"}

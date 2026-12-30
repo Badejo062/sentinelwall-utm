@@ -15,7 +15,7 @@ this document never claims otherwise.
 ## What exists here
 
 - `AppxManifest.xml` — the package manifest with real values
-  (product name, version 0.2.0.0, publisher display name, the real
+  (product name, version 0.3.0.0, publisher display name, the real
   `SentinelWall.cmd` entry point). The **only** placeholders left
   are the two Partner Center identity values (package identity
   name, publisher ID), marked in the file.

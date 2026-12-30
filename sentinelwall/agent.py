@@ -84,6 +84,50 @@ def risk_score(ctx) -> tuple[int, list[str]]:
     return max(score, 0), notes
 
 
+def maintenance_tick(ctx, now: float | None = None) -> dict:
+    """DEC-10 periodic maintenance, called from the run loop:
+    the VPN auto-reconnect watchdog, a due scheduled Diagnostics
+    run, and the once-a-day risk snapshot that feeds the Weekly
+    Report's trend. Every piece is guarded — a maintenance
+    failure is printed by the caller and never stops protection —
+    and every action goes through the engines' own audit/alert
+    paths, so nothing here fabricates a result."""
+    now = time.time() if now is None else now
+    out: dict = {}
+    try:
+        out["watchdog"] = VpnManager(ctx["config"],
+                                     ctx["store"]).watchdog_tick()
+    except Exception as exc:  # maintenance must never stop the agent
+        out["watchdog"] = {"attempted": False,
+                           "reason": f"watchdog errored: {exc}"}
+    try:
+        from .reports import DiagnosticsSchedule, \
+            run_scheduled_diagnostics
+
+        schedule = DiagnosticsSchedule(ctx["config"])
+        if schedule.due(now):
+            result = run_scheduled_diagnostics(
+                ctx["config"], ctx["store"], now=now)
+            out["scheduled_diagnostics"] = {
+                "ran": True, "failed": result["failed"]}
+        else:
+            out["scheduled_diagnostics"] = {"ran": False}
+    except Exception as exc:
+        out["scheduled_diagnostics"] = {"ran": False,
+                                        "reason": f"errored: {exc}"}
+    try:
+        from .reports import record_risk_snapshot
+
+        score, notes = risk_score(ctx)
+        entry = record_risk_snapshot(ctx["config"], score, notes,
+                                     now=now)
+        out["risk_snapshot"] = {"day": entry["day"],
+                                "score": entry["score"]}
+    except Exception as exc:
+        out["risk_snapshot"] = {"reason": f"errored: {exc}"}
+    return out
+
+
 def connection_tick(ctx) -> None:
     """One connection-monitor pass: RAT relay + known-bad IP + scan."""
     store, device_id = ctx["store"], ctx["device_id"]
@@ -202,12 +246,19 @@ def main(argv: list[str] | None = None) -> int:
                 ctx["device_id"], d, v, s))
         sinkhole.start()
         baseline: dict = {}
+        last_maintenance = 0.0
         print("SentinelWall agent running. Ctrl-C to stop.")
         try:
             while True:
                 watcher.scan_once()
                 connection_tick(ctx)
                 baseline = tcc_tick(ctx, baseline)
+                # DEC-10: maintenance (VPN watchdog, scheduled
+                # diagnostics, daily risk snapshot) at most once
+                # a minute; each piece self-guards its cadence.
+                if time.time() - last_maintenance >= 60:
+                    last_maintenance = time.time()
+                    maintenance_tick(ctx)
                 # Regenerate the firewall artifact (pf anchor on
                 # macOS, netsh entries on Windows; dry-run until the
                 # on-machine install step enables apply, with admin).

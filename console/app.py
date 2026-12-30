@@ -34,6 +34,9 @@ from sentinelwall import platform as sw_platform  # noqa: E402
 from sentinelwall.agent import risk_score  # noqa: E402
 from sentinelwall.config import Config  # noqa: E402
 from sentinelwall import firstrun  # noqa: E402
+from sentinelwall import backup as backup_mod  # noqa: E402
+from sentinelwall import plugins as plugins_mod  # noqa: E402
+from sentinelwall import reports as reports_mod  # noqa: E402
 from sentinelwall import diagnostics as diagnostics_mod  # noqa: E402
 from sentinelwall import compliance as compliance_mod  # noqa: E402
 from sentinelwall import copilot as copilot_mod  # noqa: E402
@@ -46,7 +49,7 @@ from sentinelwall.feedkeys import FeedKeys  # noqa: E402
 from sentinelwall.hashcheck import HashChecker  # noqa: E402
 from sentinelwall.masking import mask_device_id, mask_ip, mask_mac  # noqa: E402
 from sentinelwall.scanner import FolderWatcher, ScanPipeline  # noqa: E402
-from sentinelwall.vpn import ADMIN_NOTE, ADMIN_NOTE_WINDOWS, VpnManager  # noqa: E402
+from sentinelwall.vpn import ADMIN_NOTE, ADMIN_NOTE_WINDOWS, VpnManager, format_bytes  # noqa: E402
 from sentinelwall.enrollment import enroll  # noqa: E402
 from sentinelwall.feeds import FeedManager  # noqa: E402
 from sentinelwall.policy import PolicySet, parse_natural_rule, PolicyParseError  # noqa: E402
@@ -71,32 +74,76 @@ def av_engine():
     return sw_platform.av_engine()
 
 CSS = """
+/* DEC-10 design system: one token set for every page.
+   Tokens: --navy (brand), --teal (action), --gold (accent),
+   --ink (text), --muted, --line, --danger, --warn.
+   Every page is built from .card + these tokens, so a change
+   here restyles the whole console coherently. */
+:root { --navy: #0b1f3a; --teal: #0f766e; --gold: #c8963e;
+        --ink: #14213d; --muted: #5b6b82; --line: #dbe2ec;
+        --danger: #b00020; --warn: #e65100; }
 body { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
-       margin: 0; background: #0b1f3a; color: #14213d; }
+       margin: 0; background: var(--navy); color: var(--ink); }
 .wrap { max-width: 980px; margin: 0 auto; padding: 20px; }
 header.brand { color: #fff; padding: 28px 0 8px; }
 header.brand h1 { margin: 0; font-size: 30px; letter-spacing: .5px; }
-header.brand .full { color: #c8963e; font-size: 15px; letter-spacing: 2px;
+header.brand .full { color: var(--gold); font-size: 15px; letter-spacing: 2px;
                      text-transform: uppercase; margin-top: 2px; }
-nav a { color: #9fd8d2; margin-right: 16px; text-decoration: none; }
+nav a { color: #9fd8d2; margin-right: 16px; text-decoration: none;
+        line-height: 2; }
 nav a:hover { text-decoration: underline; }
-.card { background: #fff; border-radius: 10px; padding: 18px 20px;
+a:focus-visible, button:focus-visible, input:focus-visible,
+select:focus-visible, textarea:focus-visible
+  { outline: 3px solid var(--gold); outline-offset: 2px; }
+.skip-link { position: absolute; left: -999px; top: 0; background: #fff;
+             color: var(--navy); padding: 8px 12px; z-index: 10; }
+.skip-link:focus { left: 8px; top: 8px; }
+.card { background: #fff; border: 1px solid var(--line);
+        border-radius: 12px; padding: 18px 20px;
         margin: 14px 0; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
-.sev-critical { border-left: 6px solid #b00020; }
-.sev-high { border-left: 6px solid #e65100; }
-.sev-medium { border-left: 6px solid #c8963e; }
+.sev-critical { border-left: 6px solid var(--danger); }
+.sev-high { border-left: 6px solid var(--warn); }
+.sev-medium { border-left: 6px solid var(--gold); }
 table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ddd;
+th, td { text-align: left; padding: 6px 8px;
+         border-bottom: 1px solid var(--line);
          font-size: 14px; vertical-align: top; }
 code { background: #eef; padding: 1px 4px; border-radius: 3px; }
-button { background: #0f766e; color: #fff; border: 0; border-radius: 6px;
-         padding: 7px 14px; cursor: pointer; margin-right: 8px; }
-button.danger { background: #b00020; }
-input[type=text], input[type=email] { padding: 7px; width: 420px;
-         max-width: 90%; display: block; margin: 8px 0; }
+button { background: var(--teal); color: #fff; border: 0;
+         border-radius: 6px; padding: 7px 14px; cursor: pointer;
+         margin-right: 8px; font-size: 14px; }
+button.danger { background: var(--danger); }
+button.secondary { background: #fff; color: var(--teal);
+                   border: 1.5px solid var(--teal); }
+input[type=text], input[type=email], input[type=password],
+select, textarea { padding: 7px; width: 420px;
+         max-width: 90%; display: block; margin: 8px 0;
+         border: 1px solid var(--line); border-radius: 6px;
+         font: inherit; }
+input[type=checkbox] { width: auto; display: inline; }
 label { font-size: 14px; font-weight: 600; }
-.muted { color: #666; font-size: 13px; }
-.score { font-size: 42px; font-weight: 700; color: #0f766e; }
+.muted { color: var(--muted); font-size: 13px; }
+.score { font-size: 42px; font-weight: 700; color: var(--teal); }
+.badge { display: inline-block; padding: 2px 9px; border-radius: 999px;
+         font-size: 12px; font-weight: 700; }
+.badge-on { background: #e0f2f1; color: var(--teal); }
+.badge-off { background: #eceff1; color: #546e7a; }
+.badge-warn { background: #fff3e0; color: var(--warn); }
+.bar-row { display: flex; align-items: center; gap: 10px;
+           margin: 5px 0; font-size: 13px; }
+.bar-label { width: 170px; flex: none; }
+.bar-track { flex: 1; background: #eef2f7; border-radius: 6px;
+             height: 14px; }
+.bar-fill { background: var(--teal); height: 14px; border-radius: 6px;
+            min-width: 2px; }
+.bar-fill.blocked { background: var(--danger); }
+.bar-value { width: 90px; flex: none; color: var(--muted); }
+.empty { border: 1.5px dashed var(--line); border-radius: 10px;
+         padding: 18px; color: var(--muted); text-align: center;
+         margin: 10px 0; }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
 @media print {
   body { background: #fff; font-family: 'Times New Roman', Times, serif;
          font-size: 12pt; }
@@ -168,24 +215,79 @@ CTX = Ctx()
 def layout(title: str, body: str, nav: bool = True) -> bytes:
     nav_html = ""
     if nav:
-        nav_html = """<nav><a href="/">Dashboard</a><a href="/alerts">Alerts</a>
+        nav_html = """<nav aria-label="Console"><a href="/">Dashboard</a><a href="/alerts">Alerts</a>
 <a href="/quarantine">Quarantine</a><a href="/policies">Policies</a>
 <a href="/feeds">Feeds</a><a href="/dns">DNS log</a>
 <a href="/vpn">VPN</a><a href="/diagnostics">Diagnostics</a>
+<a href="/report">Weekly report</a>
 <a href="/antivirus">Antivirus</a>
 <a href="/enforcement">Enforcement</a>
 <a href="/honeypot">Honeypot</a><a href="/replay">Replay</a>
 <a href="/copilot">Copilot</a><a href="/scamwatch">Scam watch</a>
 <a href="/compliance">Compliance</a>
+<a href="/plugins">Plugins</a>
 <a href="/settings">Settings</a></nav>"""
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <title>{esc(title)} — {esc(PRODUCT_NAME)}</title><style>{CSS}</style></head>
-<body><div class="wrap">
+<body><a class="skip-link" href="#content">Skip to content</a>
+<div class="wrap">
 <header class="brand"><h1>{esc(PRODUCT_NAME)}</h1>
 <div class="full">{esc(PRODUCT_FULL)}</div></header>
 {nav_html}
-{body}</div></body></html>"""
+<main id="content">
+{body}</main></div></body></html>"""
     return page.encode()
+
+
+# -- DEC-10 console UI state (tour dismissal) -------------------------------
+def _ui_state() -> dict:
+    path = CTX.config.data_dir / "ui-state.json"
+    if path.exists():
+        try:
+            data = json.loads(path.read_text())
+            if isinstance(data, dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+def _save_ui_state(state: dict) -> None:
+    path = CTX.config.data_dir / "ui-state.json"
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2))
+    import os as _os
+
+    _os.replace(tmp, path)
+
+
+def _module_gate(path: str) -> str | None:
+    """DEC-10 plugin enforcement: if this path belongs to a
+    module the owner turned off in the Plugin Center, return the
+    module id — the request is refused with an explanation. This
+    is server-side: hiding the nav link is not the enforcement."""
+    settings = plugins_mod.PluginSettings(CTX.config)
+    module = settings.module_for_path(path)
+    if module is not None and not settings.enabled(module):
+        return module
+    return None
+
+
+def _msg_html(msg: str) -> str:
+    """A one-line result banner for the DEC-10 pages."""
+    return (f'<div class="card"><p>{esc(msg)}</p></div>'
+            if msg else "")
+
+
+def _module_off_page(module: str) -> bytes:
+    info = plugins_mod.MODULES[module]
+    body = f"""
+<div class="card"><h2>{esc(info['title'])} is turned off</h2>
+<p>This module is off in the <a href="/plugins">Plugin Center</a>,
+so its pages and actions refuse — that refusal is the setting
+working, not an error. Turn it back on there whenever you want
+it again.</p></div>"""
+    return layout("Module off", body)
 
 
 def page_signin(msg: str = "") -> bytes:
@@ -211,7 +313,10 @@ address</strong> itself — you never type them.</p>
 <p class="muted">Everything stays on this machine. Wave 1 has no
 account server and sends nothing anywhere: the profile and the device
 record live in the app's local data folder, and the console is served
-on this computer only (127.0.0.1).</p></div>"""
+on this computer only (127.0.0.1).</p>
+<p class="muted">Moving from another install? <a href="/backup">
+Restore a backup</a> first — restore only works before the
+first sign-in.</p></div>"""
     return layout("Welcome", body, nav=False)
 
 
@@ -227,6 +332,104 @@ document.getElementById('reveal-btn').addEventListener('click', function () {
     });
 });
 </script>"""
+
+
+def _bars(pairs: list[tuple[str, int]], css: str = "") -> str:
+    """Horizontal bars from real (label, count) pairs — pure
+    presentation of numbers the caller computed from the store."""
+    if not pairs:
+        return ""
+    top = max(v for _, v in pairs) or 1
+    rows = ""
+    for label, value in pairs:
+        width = max(2, round(100 * value / top)) if value else 0
+        rows += (f"<div class='bar-row'><span class='bar-label'>"
+                 f"{esc(label)}</span><span class='bar-track'>"
+                 f"<span class='bar-fill {css}' style='display:block;"
+                 f"width:{width}%'></span></span>"
+                 f"<span class='bar-value'>{value}</span></div>")
+    return rows
+
+
+def _dashboard_charts() -> str:
+    """DEC-10 dashboard charts: alerts by day + engine, and DNS
+    blocks by day — computed from the store's real rows at render
+    time. Empty data gets a designed empty state, never a fake
+    series."""
+    now = time.time()
+    days = [(time.strftime("%a %m-%d",
+                           time.localtime(now - i * 86400)),
+             time.strftime("%Y-%m-%d",
+                           time.localtime(now - i * 86400)))
+            for i in range(6, -1, -1)]
+    alerts = CTX.store.alerts(limit=10000)
+    dns = CTX.store.dns_entries(limit=10000)
+
+    def day_of(ts: float) -> str:
+        return time.strftime("%Y-%m-%d", time.localtime(ts))
+
+    alert_days = [(label, sum(1 for a in alerts
+                              if day_of(a["ts"]) == day))
+                  for label, day in days]
+    engines: dict[str, int] = {}
+    for a in alerts:
+        if a["ts"] >= now - 7 * 86400:
+            engines[a["engine"]] = engines.get(a["engine"], 0) + 1
+    engine_pairs = sorted(engines.items(), key=lambda kv: -kv[1])[:6]
+    block_days = [(label, sum(1 for e in dns
+                              if day_of(e["ts"]) == day
+                              and e["verdict"] == "blocked"))
+                  for label, day in days]
+    parts = ['<div class="card"><h2>Last 7 days — real activity</h2>']
+    if any(v for _, v in alert_days):
+        parts.append("<h3>Alerts by day</h3>" + _bars(alert_days))
+    else:
+        parts.append('<div class="empty">No alerts recorded in '
+                     'the last 7 days. When an engine produces '
+                     'one, it appears here the same day — this '
+                     'chart never shows sample data.</div>')
+    if engine_pairs:
+        parts.append("<h3>Alerts by engine (7 days)</h3>"
+                     + _bars(engine_pairs))
+    if any(v for _, v in block_days):
+        parts.append("<h3>DNS queries blocked by day</h3>"
+                     + _bars(block_days, "blocked"))
+    else:
+        parts.append('<div class="empty">No blocked DNS queries '
+                     'recorded in the last 7 days (the sinkhole '
+                     'logs verdicts when it runs).</div>')
+    parts.append('<p class="muted">Computed from this device\'s '
+                 'own store at page load — the same rows the '
+                 'Alerts and DNS pages show.</p></div>')
+    return "".join(parts)
+
+
+def _tour_card() -> str:
+    """First-run guided tour card (DEC-10). Shown until the owner
+    dismisses it; dismissal persists in ui-state.json."""
+    if _ui_state().get("tour_dismissed"):
+        return ""
+    return """
+<div class="card"><h2>Start here — a 60-second tour</h2>
+<ol>
+<li><strong><a href="/diagnostics">Diagnostics</a></strong> —
+press one button and every engine proves itself live (including
+the EICAR test and the VPN honesty check).</li>
+<li><strong><a href="/vpn">VPN</a></strong> — follow the guided
+setup checklist; "connected" is claimed only on a fresh
+handshake.</li>
+<li><strong><a href="/plugins">Plugin Center</a></strong> — see
+every module, what it does, and turn any of them off; off is
+enforced, not just hidden.</li>
+<li><strong><a href="/report">Weekly report</a></strong> — set
+the diagnostics schedule and read the week in real numbers.</li>
+<li><strong><a href="/backup">Backup</a></strong> — export this
+install's record (secrets are excluded by design) before you
+ever need it.</li>
+</ol>
+<form method="post" action="/tour/dismiss">
+<button type="submit" class="secondary">Dismiss this tour</button>
+</form></div>"""
 
 
 def page_dashboard() -> bytes:
@@ -277,6 +480,10 @@ folders, within seconds) — not kernel pre-execution blocking. No TLS
 content inspection: SentinelWall inspects domains, IPs, metadata, and
 files. DNS filtering can be bypassed by apps with hard-coded
 DNS-over-HTTPS; that limit is stated, not hidden.</p></div>"""
+    body = body.replace(
+        '<div class="card"><h2>Risk score</h2>',
+        _tour_card() + '<div class="card"><h2>Risk score</h2>', 1)
+    body += _dashboard_charts()
     return layout("Dashboard", body)
 
 
@@ -513,6 +720,103 @@ pairing.</p>
 <button type="submit">Set peer public key</button></form></div>"""
 
 
+def _peer_age_text(age: int | None) -> str:
+    if age is None:
+        return "never (no handshake recorded)"
+    if age < 90:
+        return f"{age} seconds ago"
+    if age < 5400:
+        return f"{age // 60} minutes ago"
+    if age < 172800:
+        return f"{age // 3600} hours ago"
+    return f"{age // 86400} days ago"
+
+
+def _peers_html() -> str:
+    """DEC-10 peer management: per configuration, the peer list
+    with per-peer allowed IPs, live handshake age and transfer
+    counters from `wg show`, an add-peer form, and per-peer
+    removal. Public keys are shown truncated — they are safe to
+    share, but a full key is noise on screen."""
+    configs = CTX.vpn.configs()
+    if not configs:
+        return ""
+    parts = ['<div class="card"><h2>Peers</h2>']
+    for cfg in configs:
+        name = cfg["name"]
+        peers = CTX.vpn.peers(name)
+        parts.append(f"<h3>{esc(name)}</h3>")
+        if not peers:
+            parts.append('<div class="empty">No peers in this '
+                         'configuration.</div>')
+        else:
+            rows = ""
+            totals = []
+            for peer in peers:
+                short = peer["public_key"][:12] + "…"
+                endpoint = peer["endpoint"] or "—"
+                if peer["endpoint"]:
+                    endpoint = _display_endpoint(peer["endpoint"])
+                rx = peer["transfer_received_bytes"]
+                tx = peer["transfer_sent_bytes"]
+                totals.append(
+                    (f"peer {peer['public_key'][:8]}…",
+                     (rx or 0) + (tx or 0)))
+                rows += f"""<tr><td><code>{esc(short)}</code></td>
+<td>{esc(endpoint)}</td><td>{esc(peer['allowed_ips'])}</td>
+<td>{esc(_peer_age_text(peer['handshake_age_seconds']))}</td>
+<td>{esc(format_bytes(rx))} received · {esc(format_bytes(tx))} sent</td>
+<td><form method="post" action="/vpn/peer/remove"
+style="display:inline">
+<input type="hidden" name="config" value="{esc(name)}">
+<input type="hidden" name="public_key"
+value="{esc(peer['public_key'])}">
+<button type="submit" class="danger">Remove peer</button>
+</form></td></tr>"""
+            parts.append(
+                "<table><tr><th>Peer (public key)</th>"
+                "<th>Endpoint</th><th>Allowed IPs</th>"
+                "<th>Last handshake</th><th>Transfer</th>"
+                "<th></th></tr>" + rows + "</table>")
+            if any(v for _, v in totals):
+                parts.append("<h4>Transfer by peer (received + "
+                             "sent, from wg counters)</h4>"
+                             + _bars(totals))
+            parts.append(
+                '<p class="muted">Handshake ages and transfer '
+                'counters come from a live <code>wg show</code> '
+                'read at page load; a peer with no live entry '
+                'reads "never" — nothing is estimated.</p>')
+        parts.append(f"""<form method="post" action="/vpn/peer/add">
+<input type="hidden" name="config" value="{esc(name)}">
+<label>Peer public key <input type="text" name="public_key"
+required></label>
+<label>Allowed IPs (e.g. 10.66.0.3/32)
+<input type="text" name="allowed_ips" required></label>
+<label>Endpoint (optional, host:port)
+<input type="text" name="endpoint"></label>
+<button type="submit">Add peer to {esc(name)}</button></form>""")
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def _handoff_html() -> str:
+    card = CTX.vpn.handoff_card()
+    if not card["ok"]:
+        return ('<div class="card"><h2>Hand-off card</h2>'
+                '<div class="empty">' + esc(card["reason"])
+                + "</div></div>")
+    return f"""<div class="card"><h2>This machine's hand-off card</h2>
+<p>Everything another of your machines needs to peer with this
+one — the public key, tunnel address, and LAN endpoint. Public
+keys are safe to share; this card contains <strong>no private
+key</strong> (private keys are generated on, and never leave,
+their own machine).</p>
+<p><a href="/vpn/handoff.txt">Download the hand-off card
+(.txt)</a></p>
+<pre>{esc(card['text'])}</pre></div>"""
+
+
 def page_vpn(msg: str = "", extra: str = "",
              pair: dict | None = None) -> bytes:
     admin_note = ADMIN_NOTE_WINDOWS if ON_WINDOWS else ADMIN_NOTE
@@ -585,6 +889,7 @@ style="display:block;margin:8px 0"></textarea>
 <p class="muted">A .conf contains a private key. It is stored only in
 this app's local data folder with owner-only permissions, is never
 shown back here, and never leaves this machine.</p></div>"""
+    body += _peers_html() + _handoff_html()
     return layout("VPN", body)
 
 
@@ -817,7 +1122,15 @@ is off, this app sends nothing anywhere. If you enable it, this
 device sends its status (identity, risk score, recent alerts) to
 the endpoint above, authenticated with this device's own token.
 The hosted console itself is built but <strong>not deployed</strong>
-— it goes live only on your explicit go-ahead.</p></div>"""
+— it goes live only on your explicit go-ahead.</p></div>
+<div class="card"><h2>More tools</h2>
+<p><a href="/plugins">Plugin Center</a> — every module, its real
+status, and on/off switches that the server enforces.</p>
+<p><a href="/backup">Backup &amp; restore</a> — export this
+install's record as a zip (secrets excluded by design) or
+restore one into a fresh install.</p>
+<p><a href="/report">Weekly report</a> — the week in real
+numbers, plus the diagnostics schedule.</p></div>"""
     return layout("Settings", body)
 
 
@@ -1090,6 +1403,169 @@ queries on this machine.</p></div>"""
     return layout("DNS log", body)
 
 
+# ---------------------------------------------------------------------------
+# DEC-10 pages: Plugin Center, Weekly report, Backup & restore
+# ---------------------------------------------------------------------------
+def page_plugins(msg: str = "") -> bytes:
+    banner = _msg_html(msg)
+    cards = ""
+    for entry in plugins_mod.module_status(CTX.config):
+        if entry["state"] == "active":
+            badge = '<span class="badge badge-on">active</span>'
+        elif entry["state"] == "off":
+            badge = '<span class="badge badge-off">off</span>'
+        else:
+            badge = ('<span class="badge badge-warn">not '
+                     'configured</span>')
+        toggle_label = "Turn off" if entry["enabled"] else "Turn on"
+        cards += f"""<div class="card"><h3>{esc(entry['title'])}
+{badge}</h3>
+<p>{esc(entry['detail'])}</p>
+<p class="muted">Status: {esc(entry['reason'])}</p>
+<form method="post" action="/plugins/toggle">
+<input type="hidden" name="module" value="{esc(entry['id'])}">
+<input type="hidden" name="enabled"
+value="{'0' if entry['enabled'] else '1'}">
+<button type="submit">{toggle_label}</button></form>
+<p class="muted">Off is enforced by the server: this module's
+pages and actions refuse while it is off — they are not merely
+hidden from the menu.</p></div>"""
+    body = f"""{banner}
+<div class="card"><h2>Plugin Center</h2>
+<p>Every module that actually exists in this build, with its
+real status. A module can read <em>not configured</em> when the
+feature itself is fine but its input is missing (for example
+the honeypot importer before any Cowrie log exists) — the card
+says which and why.</p></div>
+{cards}"""
+    return layout("Plugins", body)
+
+
+def page_report(msg: str = "") -> bytes:
+    banner = _msg_html(msg)
+    report = reports_mod.build_weekly_report(
+        CTX.config, CTX.store, vpn=CTX.vpn)
+    schedule = reports_mod.DiagnosticsSchedule(CTX.config)
+    sched = schedule.load()
+    risk_pairs = [(e["day"], e["score"])
+                  for e in report["risk_history"]]
+    sev_pairs = [(k.title(), v)
+                 for k, v in sorted(
+                     report["alerts"]["by_severity"].items())]
+    eng_pairs = sorted(report["alerts"]["by_engine"].items(),
+                       key=lambda kv: -kv[1])
+    dom_pairs = [(d, c) for d, c in
+                 report["dns"]["top_blocked"]]
+    vpn = report["vpn"]
+    vpn_state = ("connected (fresh handshake verified)"
+                 if vpn["state"] == "connected"
+                 else vpn["state"])
+    risk_html = (_bars(risk_pairs) if risk_pairs else
+                 '<div class="empty">No risk snapshots yet. '
+                 'The agent records one snapshot per day from '
+                 'DEC-10 onward, so the trend is real history — '
+                 'it is never back-filled.</div>')
+    cadence_sel = "".join(
+        f'<option value="{c}"'
+        f'{" selected" if sched["cadence"] == c else ""}>'
+        f'{c}</option>' for c in ("daily", "weekly"))
+    last_run = (fmt_ts(sched["last_run"]) if sched["last_run"]
+                else "never yet")
+    body = f"""{banner}
+<div class="card"><h2>Weekly Security Report</h2>
+<p class="muted">{esc(fmt_ts(report['generated_at'] - 7 * 86400))} →
+{esc(fmt_ts(report['generated_at']))} · generated from this
+device's own records. Every number below is counted from the
+store at render time — nothing is sampled or estimated.</p>
+<table>
+<tr><th>Alerts (7 days)</th><td>{report['alerts']['total']}
+({report['alerts']['open']} open) · prior week
+{report['alerts']['prior_total']}</td></tr>
+<tr><th>DNS queries (7 days)</th><td>{report['dns']['total']}
+· blocked {report['dns']['blocked']} · prior week
+{report['dns']['prior_total']}</td></tr>
+<tr><th>Quarantine actions (7 days)</th>
+<td>{report['quarantine']['total']}</td></tr>
+<tr><th>VPN</th><td>{esc(vpn_state)}</td></tr>
+</table>
+<h3>Alerts by severity</h3>{_bars(sev_pairs) or '<div class="empty">No alerts this week.</div>'}
+<h3>Alerts by engine</h3>{_bars(eng_pairs) or '<div class="empty">No alerts this week.</div>'}
+<h3>Top blocked domains</h3>{_bars(dom_pairs, 'blocked') or '<div class="empty">No blocked domains this week.</div>'}
+<h3>Risk score history (daily snapshots)</h3>{risk_html}
+<p><a href="/report/export.md">Download this report as
+Markdown</a></p></div>
+<div class="card"><h2>Diagnostics schedule</h2>
+<p>The Diagnostics suite (all checks, including the EICAR test
+and the VPN honesty check) can run on a schedule. Failures
+raise one alert — never a stream of duplicates. Last scheduled
+run: {esc(last_run)}.</p>
+<form method="post" action="/report/schedule">
+<label><input type="checkbox" name="enabled" value="1"
+{' checked' if sched['enabled'] else ''}>
+Run diagnostics on a schedule</label>
+<label>Cadence <select name="cadence">{cadence_sel}</select>
+</label>
+<button type="submit">Save schedule</button></form>
+<p class="muted">The agent runs the schedule; running
+Diagnostics by hand on its page does not reset it.</p></div>"""
+    return layout("Weekly report", body)
+
+
+def page_backup(msg: str = "", report: dict | None = None) -> bytes:
+    banner = _msg_html(msg)
+    exports = sorted(p.name for p in
+                     CTX.config.data_dir.glob(
+                         "sentinelwall-backup-*.zip"))
+    export_rows = "".join(
+        f'<li><a href="/backup/download?name={esc(name)}">'
+        f'{esc(name)}</a></li>' for name in exports)
+    if not export_rows:
+        export_rows = ('<li class="muted">No backups exported '
+                       'yet.</li>')
+    restored_html = ""
+    if report is not None:
+        restored_list = ", ".join(report["restored"]) or "nothing"
+        skipped_list = ", ".join(report["skipped"]) or "none"
+        notes_html = "".join(
+            f"<p class='muted'>{esc(n)}</p>"
+            for n in report["notes"])
+        restored_html = (
+            '<div class="card"><h3>Restore result</h3>'
+            f"<p>Restored: {esc(restored_list)}.</p>"
+            f"<p>Skipped (already present): "
+            f"{esc(skipped_list)}.</p>" + notes_html + "</div>")
+    body = f"""{banner}
+<div class="card"><h2>Backup &amp; restore</h2>
+<p>A backup is a zip of this install's record: enrollment
+(device identity, token removed), policies, the alert / audit /
+DNS database (device tokens blanked), settings, the quarantine
+manifest, and VPN configuration <em>names and public
+settings</em>.</p>
+<p><strong>Secrets are excluded by design:</strong> the
+abuse.ch feed key, every VPN configuration file and private
+key, the device token, and the quarantined files themselves
+never enter the archive. A backup is safe to store; restoring
+it does not resurrect credentials — after a restore you
+re-paste the feed key and re-import VPN configurations, and
+the device re-enrolls for a fresh token.</p>
+<form method="post" action="/backup/export">
+<button type="submit">Export a backup now</button></form>
+<h3>Backups on this machine</h3><ul>{export_rows}</ul></div>
+<div class="card"><h2>Restore</h2>
+<p>Restore only works into a <strong>fresh install</strong>
+(no owner sign-in yet) — restoring over a live install is
+refused, so a backup can never silently overwrite the record
+of the machine you are standing in front of. Files that
+already exist are skipped, never replaced.</p>
+<form method="post" action="/backup/restore">
+<label>Path to the backup zip on this machine
+<input type="text" name="path" required></label>
+<button type="submit">Restore from this backup</button>
+</form></div>
+{restored_html}"""
+    return layout("Backup", body)
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, body: bytes, code: int = 200) -> None:
         self.send_response(code)
@@ -1111,12 +1587,36 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_attachment(self, body: bytes, content_type: str,
+                         filename: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type",
+                         content_type + "; charset=utf-8"
+                         if content_type.startswith("text")
+                         else content_type)
+        self.send_header("Content-Disposition",
+                         f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
         if not CTX.setup_complete:
-            # First run: every page leads back to the sign-in screen.
+            # First run: every page leads back to the sign-in
+            # screen — except Backup, whose restore flow exists
+            # precisely for the pre-sign-in window.
+            if path == "/backup":
+                self._send(page_backup())
+                return
             self._send(page_signin())
+            return
+        # DEC-10: server-side plugin enforcement on GET — a
+        # disabled module's pages refuse with an explanation.
+        module = _module_gate(path)
+        if module is not None:
+            self._send(_module_off_page(module))
             return
         if path == "/replay":
             params = {k: v[0] for k, v in
@@ -1152,6 +1652,38 @@ class Handler(BaseHTTPRequestHandler):
                 "ips": json.loads(d.get("ips") or "[]"),
             })
             return
+        if path == "/vpn/handoff.txt":
+            card = CTX.vpn.handoff_card()
+            if not card["ok"]:
+                self._send(page_vpn(
+                    msg="The hand-off card is unavailable: "
+                        + card["reason"]))
+                return
+            self._send_attachment(card["text"].encode(),
+                                  "text/plain",
+                                  "sentinelwall-handoff.txt")
+            return
+        if path == "/report/export.md":
+            report = reports_mod.build_weekly_report(
+                CTX.config, CTX.store, vpn=CTX.vpn)
+            md = reports_mod.render_weekly_markdown(
+                report, device=CTX.device)
+            self._send_attachment(md.encode(), "text/markdown",
+                                  "sentinelwall-weekly-report.md")
+            return
+        if path == "/backup/download":
+            qs = {k: v[0] for k, v in
+                  parse_qs(parsed.query).items()}
+            name = Path(qs.get("name", "")).name
+            target = CTX.config.data_dir / name
+            if not (name.startswith("sentinelwall-backup-")
+                    and name.endswith(".zip") and target.exists()):
+                self._send(page_backup(
+                    msg="That backup file is not on this machine."))
+                return
+            self._send_attachment(target.read_bytes(),
+                                  "application/zip", name)
+            return
         pages = {"/": page_dashboard, "/alerts": page_alerts,
                  "/quarantine": page_quarantine, "/policies": page_policies,
                  "/feeds": page_feeds, "/dns": page_dns, "/vpn": page_vpn,
@@ -1162,6 +1694,9 @@ class Handler(BaseHTTPRequestHandler):
                  "/copilot": page_copilot,
                  "/scamwatch": page_scamwatch,
                  "/compliance": page_compliance,
+                 "/plugins": page_plugins,
+                 "/report": page_report,
+                 "/backup": page_backup,
                  "/settings": page_settings}
         fn = pages.get(path)
         self._send(fn() if fn else layout("Not found",
@@ -1198,8 +1733,81 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._redirect("/")
             return
+        if path == "/backup/restore":
+            # DEC-10: restore is reachable BEFORE first sign-in —
+            # that is its whole point (a fresh install receiving
+            # a backup). restore_backup itself refuses unless the
+            # install is fresh, so a live install cannot be
+            # overwritten through here.
+            try:
+                outcome = backup_mod.restore_backup(
+                    CTX.config, form.get("path", [""])[0].strip())
+            except ValueError as exc:
+                self._send(page_backup(msg=str(exc)))
+                return
+            self._send(page_backup(
+                msg="Restore finished — see the result below. "
+                    "Sign in to continue.",
+                report=outcome))
+            return
         if not CTX.setup_complete:
             self._redirect("/")
+            return
+        # DEC-10: server-side plugin enforcement on POST — a
+        # disabled module's actions refuse too.
+        module = _module_gate(path)
+        if module is not None:
+            self._send(_module_off_page(module))
+            return
+        if path == "/tour/dismiss":
+            state = _ui_state()
+            state["tour_dismissed"] = True
+            _save_ui_state(state)
+            self._redirect("/")
+            return
+        if path == "/plugins/toggle":
+            settings = plugins_mod.PluginSettings(CTX.config)
+            target = form.get("module", [""])[0]
+            try:
+                settings.set_enabled(
+                    target,
+                    form.get("enabled", ["0"])[0] == "1")
+            except KeyError:
+                self._send(page_plugins(msg="Unknown module."))
+                return
+            CTX.store.audit(
+                CTX.device["device_id"] if CTX.device else "",
+                "plugin_toggled",
+                {"module": target,
+                 "enabled": form.get("enabled", ["0"])[0] == "1"})
+            title = plugins_mod.MODULES[target]["title"]
+            state_txt = ("on" if form.get("enabled", ["0"])[0] == "1"
+                         else "off")
+            self._send(page_plugins(
+                msg=f"{title} is now {state_txt}."))
+            return
+        if path == "/report/schedule":
+            schedule = reports_mod.DiagnosticsSchedule(CTX.config)
+            schedule.save(form.get("enabled", [""])[0] == "1",
+                          form.get("cadence", ["daily"])[0])
+            CTX.store.audit(
+                CTX.device["device_id"] if CTX.device else "",
+                "diagnostics_schedule_set", schedule.load())
+            self._send(page_report(msg="Diagnostics schedule saved."))
+            return
+        if path == "/backup/export":
+            try:
+                result = backup_mod.export_backup(CTX.config)
+            except Exception as exc:
+                self._send(page_backup(
+                    msg=f"Backup failed: {exc}"))
+                return
+            CTX.store.audit(
+                CTX.device["device_id"] if CTX.device else "",
+                "backup_exported", {"path": result["path"]})
+            self._send(page_backup(
+                msg="Backup exported: "
+                    + result["path"].rsplit("/", 1)[-1]))
             return
         if path in ("/quarantine/restore", "/quarantine/delete"):
             item_id = form.get("id", [""])[0]
@@ -1492,6 +2100,26 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 msg = f"Auto-connect not saved: {exc}"
             self._send(page_vpn(msg))
+            return
+        if path == "/vpn/peer/add":
+            try:
+                CTX.vpn.add_peer(form.get("config", [""])[0],
+                                 form.get("public_key", [""])[0],
+                                 form.get("allowed_ips", [""])[0],
+                                 form.get("endpoint", [""])[0])
+            except ValueError as exc:
+                self._send(page_vpn(f"Peer not added: {exc}"))
+                return
+            self._send(page_vpn("Peer added."))
+            return
+        if path == "/vpn/peer/remove":
+            try:
+                CTX.vpn.remove_peer(form.get("config", [""])[0],
+                                    form.get("public_key", [""])[0])
+            except ValueError as exc:
+                self._send(page_vpn(f"Peer not removed: {exc}"))
+                return
+            self._send(page_vpn("Peer removed."))
             return
         if path == "/vpn/peerpair":
             port_raw = form.get("listen_port", [""])[0]

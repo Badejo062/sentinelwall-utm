@@ -414,6 +414,76 @@ evidence.
 The suite stands at 227 Python tests plus the 8 Node tests. The
 DEC-02 parity statement above is unchanged by this wave.
 
+## 11. DEC-10: Plugin Center, VPN Depth, Reporting, Backup, Design
+
+Four new modules and one console-wide pass, all standard-library,
+all behind the same honesty rules.
+
+**Plugin Center (`sentinelwall/plugins.py`).** A static registry
+(MODULES) names the seven feature modules that exist — copilot,
+scamwatch, cowrie, replay, compliance, hosted-sync,
+diagnostics-sched — with the URL prefixes and POST actions each
+owns. `PluginSettings` persists per-module enabled flags in
+`plugins.json` (default on; corrupt file → defaults; unknown id →
+KeyError). Enforcement lives in the console handler, not the
+templates: `module_for_path()` is consulted on every GET and
+POST, and a disabled module's routes return an explanation page.
+The Plugin Center's own routes and the core pages belong to no
+module and can never be gated. `module_status()` composes each
+card's honest state from the module's own status source (Cowrie
+config, sync settings, diagnostics schedule) — states are read,
+never stored claims.
+
+**VPN depth.** `VpnManager.peers()` joins parsed configuration
+peers with the live `wg show` peer table by public key;
+`parse_transfer_bytes()` converts wg's human counters to bytes
+at parse time so the console chart and peer table share one
+source. Peer add/remove rewrite the stored configuration through
+the same validators as import (key shape, endpoint injection
+guard) with atomic 0600 writes. The watchdog and stale-peer
+alerts are pure functions of two honest inputs — the
+auto-connect setting (owner intent) and `wg show` (liveness) —
+and every watchdog attempt lands in the audit log with its real
+outcome. The hand-off card is built from the keypair's PUBLIC
+key plus local addressing only; the private key file is never
+opened by that code path.
+
+**Reporting (`sentinelwall/reports.py`).** Risk snapshots are
+append-only JSON (`risk-history.json`), one entry per local day,
+updated in place within the day — the trend's integrity rule is
+that history is only ever written at the time it describes. The
+weekly report is a pure function of store rows plus a live VPN
+status read; the same dict renders the console page and the
+Markdown export, so the two can never disagree. Scheduled
+diagnostics reuse the Diagnostics engine unchanged; the
+schedule (`diagnostics-schedule.json`) is cadence state only,
+and failure alerting deduplicates on the open-alert title.
+
+**Backup (`sentinelwall/backup.py`).** The archive is built from
+an explicit allow-list, not a directory walk: that is what makes
+the secret exclusions structural rather than filtered. The
+database travels as a SQLite backup-API copy whose device
+tokens are blanked in the copy (the live database is never
+modified); the device record travels with its token key
+removed. Restore is fresh-install-only and write-if-absent, so
+its conflict rule is total: nothing existing is ever replaced.
+
+**Design system.** The console CSS is one token set (`:root`
+custom properties) with shared card/badge/bar/empty-state
+components; charts are server-rendered bars over store counts —
+no client-side data, no JavaScript charting, nothing to drift
+from the rows the Alerts/DNS pages show. Tour dismissal is the
+only new persisted UI state (`ui-state.json`).
+
+**Diagnostics additions.** The DNS-leak check delegates to the
+Enforcement panel's resolver read-back — one source of truth for
+"where do queries go" — and the update check reads a manifest
+(`version.json`, local then remote) through an injectable
+fetcher, with "cannot check" as a first-class outcome.
+
+The suite stands at 253 Python tests plus the 8 Node tests.
+Version 0.3.0.
+
 ## References
 
 abuse.ch. (n.d.). *URLhaus and MalwareBazaar: Malware URL and sample

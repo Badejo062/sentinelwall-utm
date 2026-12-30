@@ -31,6 +31,9 @@ pages = {
     "copilot": console.page_copilot,
     "scamwatch": console.page_scamwatch,
     "compliance": console.page_compliance,
+    "plugins": console.page_plugins,
+    "report": console.page_report,
+    "backup": console.page_backup,
 }
 for name, fn in pages.items():
     html = fn().decode()
