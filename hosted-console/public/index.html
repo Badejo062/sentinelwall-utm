@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SentinelWall UTM — Central Console</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="wrap">
+<header class="brand">
+  <h1>SentinelWall UTM</h1>
+  <div class="full">Unified Threat Management — Central Console</div>
+</header>
+
+<section id="token-card" class="card">
+  <h2>Owner sign-in</h2>
+  <p>Enter the viewer token for this console. It is kept only in
+  this tab's session storage and is sent to this site's own
+  functions — nowhere else.</p>
+  <input type="password" id="viewer-token" autocomplete="off"
+         placeholder="Viewer token">
+  <button id="token-go">View my devices</button>
+  <p id="token-error" class="error"></p>
+</section>
+
+<section id="devices-card" class="card hidden">
+  <h2>Enrolled devices</h2>
+  <p id="storage-note" class="muted"></p>
+  <div id="device-list"></div>
+  <button id="sign-out">Sign out</button>
+</section>
+
+<section id="detail-card" class="card hidden">
+  <h2 id="detail-title">Device</h2>
+  <div id="detail-body"></div>
+  <p>
+    <button id="reveal-btn">Show full details</button>
+    <button id="back-btn">← All devices</button>
+  </p>
+  <p class="muted">Device ID, MAC address, and IP addresses are
+  masked by default (DEC-07). Full values appear only when you
+  click Show, and are masked again when you leave this view.</p>
+</section>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

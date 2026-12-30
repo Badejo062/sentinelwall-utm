@@ -88,6 +88,20 @@ class Store:
         self.conn.commit()
         return int(cur.lastrowid)
 
+    def events(self, limit: int = 500) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM events ORDER BY ts DESC LIMIT ?", (limit,)
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["detail"] = json.loads(d["detail"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                d["detail"] = {}
+            out.append(d)
+        return out
+
     def alerts(self, limit: int = 200) -> list[dict]:
         rows = self.conn.execute(
             "SELECT * FROM alerts ORDER BY ts DESC LIMIT ?", (limit,)

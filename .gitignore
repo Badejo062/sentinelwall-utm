@@ -11,4 +11,5 @@ __pycache__/
 
 # Packaging build outputs (assembled on demand, never committed)
 app/SentinelWall.app/
+app/SentinelWall.dmg
 app/windows/staging/

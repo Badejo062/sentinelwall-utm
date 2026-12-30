@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SentinelWall UTM — MSIX package manifest TEMPLATE (Stage 6
+  groundwork). Unified Threat Management.
+
+  THIS IS A SKELETON, NOT A SUBMITTABLE PACKAGE. Every value wrapped
+  in __DOUBLE_UNDERSCORES__ is a placeholder that must be replaced
+  with the real value from the owner's Microsoft Partner Center
+  account at packaging time. The Windows engine itself is Wave 2
+  scope; this template exists so the Store path is mapped, not so
+  anyone can submit today. See MSIX.md in this folder and
+  docs/DISTRIBUTION.md for the full requirements and honest gates.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <!-- Identity values come from Partner Center once the app name is
+       reserved; Publisher must match the Partner Center publisher
+       certificate subject EXACTLY or the Store will reject the
+       package. -->
+  <Identity
+    Name="__PARTNER_CENTER_PACKAGE_IDENTITY_NAME__"
+    Publisher="CN=__PARTNER_CENTER_PUBLISHER_ID__"
+    Version="__VERSION_0.0.0.0__" />
+
+  <Properties>
+    <DisplayName>SentinelWall UTM</DisplayName>
+    <PublisherDisplayName>__PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop"
+                        MinVersion="10.0.17763.0"
+                        MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application Id="SentinelWall"
+                 Executable="__WAVE2_WINDOWS_AGENT_EXECUTABLE__"
+                 EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="SentinelWall UTM"
+        Description="Unified Threat Management for this computer"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- Internet access for threat feeds and (owner-enabled) sync. -->
+    <Capability Name="internetClient" />
+    <!-- Full-trust + firewall/network capabilities are RESTRICTED:
+         Microsoft grants them only after an entitlement review, and
+         a UTM needs several. Nothing here is pre-approved; see
+         docs/DISTRIBUTION.md, "Microsoft Store reality". -->
+    <rescap:Capability Name="runFullTrust" />
+    <!-- __ENTITLEMENT_REVIEW_REQUIRED__: additional restricted
+         capabilities for packet filtering / DNS control to be
+         requested from Microsoft with justification. -->
+  </Capabilities>
+</Package>

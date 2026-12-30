@@ -57,4 +57,4 @@ if [ "$PURGE" -eq 1 ]; then
 else
   say "Data directory kept: $DATA_DIR (use --purge-data to remove it)."
 fi
-say "Uninstalled."
+say "Uninstalled. SentinelWall will no longer start at login."

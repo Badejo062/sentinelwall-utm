@@ -34,6 +34,27 @@ finish: packaging code built and tested December 29, 2026 (41/41
 tests); the on-Mac install test with the owner present remains the
 wave's exit step.
 
+## Schedule Addendum (December 29, 2026 — "Build Everything", DEC-06/07/08)
+
+On December 29, 2026, after the on-Mac install test (70/100), the
+owner directed that all remaining scope be built immediately. It
+was executed the same day as six sequenced stages, ahead of the
+plan-of-record weeks above, which are NOT re-baselined: Stage 1 —
+VPN (DEC-06); Stage 2 — activation features (antivirus page,
+in-app feed keys, enforcement panel); Stage 3 — Wave 3 scope
+(Cowrie import + attack replay); Stage 4 — Wave 4 scope (copilot,
+scam defenses, compliance snapshots); Stage 5 — Wave 5 scope
+(hosted central console, built and locally tested, **not
+deployed** — M5's "central console live" still awaits the owner's
+deployment go-ahead); Stage 6 — distribution readiness (DEC-08).
+DEC-07 (identifier masking) was folded in from Stage 1 onward.
+Test evidence: 122 Python tests passing plus 8/8 Node tests for
+the hosted functions, green at the end of every stage. Still
+owner-gated and unchanged: Wave 2 (Windows application, DEC-02
+parity), the Mac activation steps (ClamAV install, abuse.ch
+account, pf/DNS admin steps), the store accounts in
+docs/DISTRIBUTION.md, and the Stage 5 deployment decision.
+
 ## Gantt (Plan of Record)
 
 ```

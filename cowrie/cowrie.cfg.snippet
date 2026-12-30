@@ -1,0 +1,26 @@
+# SentinelWall UTM — Cowrie configuration snippet
+# Unified Threat Management — honeypot integration (Wave 3)
+#
+# Cowrie is a separate open-source SSH/Telnet honeypot
+# (https://github.com/cowrie/cowrie). SentinelWall does NOT install
+# or run Cowrie; it imports Cowrie's JSON log. Merge this snippet
+# into your Cowrie installation's etc/cowrie.cfg so the JSON log
+# lands in one known place, then point SentinelWall at that file
+# (Console → Honeypot → log path).
+#
+# Honest scope: Cowrie is run by the owner, on the owner's call
+# (LAN-only vs internet-facing is an owner decision in the build
+# plan, §9). Until a real log file exists at the configured path,
+# SentinelWall reports the honeypot as "not connected".
+
+[honeypot]
+# Keep the honeypot's fake filesystem and download folder inside the
+# Cowrie install; nothing here points into SentinelWall's data.
+log_path = log
+
+[output_jsonlog]
+enabled = true
+logfile = ${honeypot:log_path}/cowrie.json
+
+[output_textlog]
+enabled = false

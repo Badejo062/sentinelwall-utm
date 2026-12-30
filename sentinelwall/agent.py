@@ -39,7 +39,9 @@ def build_agent(config: Config):
     store = Store(config.db_path)
     record = enroll(config, store)
     device_id = record["device_id"]
-    feeds = FeedManager(config.feeds_dir)
+    from .feedkeys import FeedKeys
+    feeds = FeedManager(config.feeds_dir,
+                        auth_key=FeedKeys(config).get("abusech"))
     policies = PolicySet.load(config.policies_path, device_id)
     blocklist = feeds.load_blocklist()
     blocklist.policy_domains = policies.to_dns_entries()

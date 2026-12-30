@@ -38,6 +38,8 @@ run() {
   if [ "$DRY_RUN" -eq 1 ]; then echo "[dry-run] $*"; else "$@"; fi
 }
 
+say "This installs SentinelWall on this Mac for your user account only. No administrator password is needed."
+
 if [ ! -d "$APP_SRC" ]; then
   say "App bundle not built yet; building it first."
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -69,4 +71,5 @@ if command -v launchctl >/dev/null 2>&1; then
 else
   say "launchctl not available on this machine; LaunchAgent file written but not loaded."
 fi
-say "Installed. Open $APP_DEST to sign in and enroll this computer."
+say "Installed. Next step: open SentinelWall from your Applications folder."
+say "The very first time, right-click the app and choose Open (macOS asks once, because the app is not Apple-notarized yet). After that, a normal double-click works, and SentinelWall starts by itself every time you log in."

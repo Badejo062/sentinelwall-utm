@@ -111,6 +111,27 @@ console. Policies persist as JSON. Feed files and their fetch status
 persist as files with real timestamps; a feed reports "current" only
 after a fetch has actually succeeded.
 
+## 5. Identifier Masking (DEC-07)
+
+Owner decision DEC-07 (December 29, 2026): device identifiers —
+Device ID, MAC address, and IP addresses — are masked by default on
+every console surface, because they are vital information an attacker
+can exploit and the console may be screen-shared or screenshotted.
+`sentinelwall/masking.py` is the single implementation: MAC addresses
+show the first two groups and the last group (A4:83:••:••:••:2F);
+Device IDs show the first 4 and last 4 characters; IP addresses show
+the first and last octet.
+
+Masking is applied at render time, server-side: the default page HTML
+contains only masked values. Full values travel only in the reveal
+response — in the local console, the `/api/identity` JSON endpoint
+(127.0.0.1 only), fetched when the owner clicks "Show full details";
+a page reload or navigation returns to masked. The hosted central
+console (Wave 5) applies the same rule in its device views, and
+compliance snapshots/exports (Wave 4) mask by default. Remote
+endpoints inside alert evidence are not this device's identifiers
+and stay visible as evidence.
+
 ## 6. Packaging Layer (DEC-05)
 
 Owner decision DEC-05 (December 29, 2026) added a packaging layer
@@ -166,7 +187,76 @@ Open step for an "unidentified developer." The packaging layer makes
 no Endpoint Security entitlement claims; §3.3's on-arrival scanning
 label is unchanged by packaging.
 
-## 7. Honest Limits
+## 7. Feature Waves Built on the Engine (December 29, 2026)
+
+The owner's "build everything" direction of December 29, 2026 was
+executed as six stages on top of the Wave 1 engine and the DEC-05
+packaging layer. Each stage is a module (or folder) of its own, with
+the same honesty rules: real state or an explicit "not installed /
+not configured / not connected" label.
+
+**VPN (DEC-06; `sentinelwall/vpn.py`).** A WireGuard tunnel managed
+from the console: import a `.conf` (stored 0600 locally, private key
+never logged or displayed), generate a client keypair when `wg`
+exists, connect/disconnect through `wg-quick` — invoked without
+sudo by design, with refusals surfaced as the exact admin command
+to run. Tunnel state is read from `wg show`; "connected" requires a
+live interface and a handshake no older than 180 seconds. The kill
+switch is pf anchor rule generation (endpoint + tunnel interface
+only) applied through the existing PfDriver, dry-run first.
+
+**Activation (`sentinelwall/av.py`, `feedkeys.py`, `feeds.py`,
+`enforcement.py`).** The console gained an Antivirus page (ClamAV
+version parsed from `clamscan --version`, signature freshness from
+the real database files, freshclam on demand, watched-folder scans
+through the existing pipeline); a Settings page where the owner
+pastes the abuse.ch Auth-Key (stored 0600 in the data directory,
+never logged or echoed; the URLhaus and MalwareBazaar loaders send
+it as the `Auth-Key` header); and an Enforcement panel that reads
+back the live pf anchor and the system resolver configuration and
+presents the remaining admin steps as a guided checklist.
+
+**Honeypot and replay (`sentinelwall/cowrie.py`, `replay.py`).**
+Cowrie stays a separate open-source program; the integration is a
+log importer with a byte-offset state file that turns real Cowrie
+JSON lines (logins, commands, sessions) into alerts, and reports
+"not connected" until a real log exists at the configured path.
+The repo carries the configuration bundle under `cowrie/`. Attack
+Replay rebuilds an incident from the store's own rows — DNS log,
+events, alerts, audit — in timestamp order around an anchor alert.
+
+**Copilot, scam defenses, compliance (`copilot.py`,
+`scamwatch.py`, `compliance.py`).** The copilot is rule-based and
+propose-only: per-engine plain-English meanings and suggested
+actions, plus a paste-in message analyzer (header/link/urgency
+heuristics) that analyzes only what the owner pastes and says so.
+Scam watch compares seen domains against an owner-kept list
+(edit distance, homoglyph normalisation, brand-as-subdomain,
+cross-TLD) and checks registration age over RDAP with a local
+cache — warn-first, never a block. Compliance snapshots score
+NIST CSF and HIPAA controls from a state dict assembled out of
+real signals; unmet shows as unmet, and exports mask identifiers
+(§5) and carry a not-an-audit disclaimer.
+
+**Hosted central console (`hosted-console/`, `sentinelwall/sync.py`).**
+A Netlify-ready app: an ingest function authenticated per device
+token (SHA-256 hashes in the deployment environment), viewer-token
+gated list/detail functions whose list responses are masked
+server-side (§5), and a static front end that renders masked until
+reveal. Storage prefers Netlify Blobs and falls back to function
+memory with the downgrade stated in every response. The local
+agent's sync client is off by default; while off it makes no
+network call, a property the tests pin. **The hosted console is
+built and locally tested only — it is not deployed.**
+
+**Distribution (Stage 6).** `app/make_dmg.sh` packages the app as
+a drag-to-Applications disk image; `app/windows/` adds an MSIX
+manifest template and packaging steps. Accounts, signing,
+entitlements, and store-review realities — including that Mac App
+Store availability is not assured — are recorded in
+`docs/DISTRIBUTION.md`.
+
+## 8. Honest Limits
 
 The platform does not inspect encrypted (TLS) content, does not claim
 kernel-grade blocking, and does not protect other devices on a network
@@ -186,12 +276,25 @@ https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSy
 Cisco Talos. (n.d.). *ClamAV: Open-source antivirus engine*.
 https://www.clamav.net/
 
+Cowrie Project. (n.d.). *Cowrie SSH/Telnet honeypot*.
+https://github.com/cowrie/cowrie
+
+Donenfeld, J. A. (n.d.). *WireGuard: Fast, modern, secure VPN
+tunnel*. https://www.wireguard.com/
+
 MITRE. (2024). *Remote access tools: ScreenConnect (T1219.002)*.
 MITRE ATT&CK. https://attack.mitre.org/techniques/T1219/002/
+
+National Institute of Standards and Technology. (2024). *The NIST
+Cybersecurity Framework (CSF) 2.0* (CSWP 29).
+https://doi.org/10.6028/NIST.CSWP.29
 
 Pi-hole. (n.d.). *Pi-hole documentation*. https://docs.pi-hole.net/
 
 Stevens, D. (2020). *pdfid: Triage of malicious PDF documents*.
+
+U.S. Department of Health and Human Services. (n.d.). *Summary of
+the HIPAA security rule*. https://www.hhs.gov/hipaa/for-professionals/security/
 https://blog.didierstevens.com/programs/pdf-tools/
 
 Zyxel. (2025). *USG FLEX H series: Unified threat management

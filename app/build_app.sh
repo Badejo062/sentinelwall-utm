@@ -58,3 +58,4 @@ else
   say "codesign not available on this machine; bundle left unsigned."
 fi
 say "Done: $OUT"
+say "Next step: run app/install.sh to put it in your Applications folder, or app/make_dmg.sh to package it as a drag-to-install disk image."

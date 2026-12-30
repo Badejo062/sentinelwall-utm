@@ -108,11 +108,19 @@ class Blocklist:
         return len(self.feed_domains) + len(self.policy_domains)
 
 
+MALWAREBAZAAR_EXPORT_URL = "https://bazaar.abuse.ch/export/txt/sha256/recent/"
+
+
 class FeedManager:
-    def __init__(self, feeds_dir: Path):
+    def __init__(self, feeds_dir: Path, auth_key: str | None = None,
+                 opener=None):
         self.feeds_dir = Path(feeds_dir)
         self.feeds_dir.mkdir(parents=True, exist_ok=True)
         self.status_path = self.feeds_dir / "feed-status.json"
+        # abuse.ch Auth-Key (Stage 2): sent ONLY as the Auth-Key header
+        # to abuse.ch endpoints. Never logged, never in a URL.
+        self.auth_key = auth_key
+        self._opener = opener or urllib.request.urlopen
 
     # -- status ----------------------------------------------------------
     def _status(self) -> dict:
@@ -163,14 +171,20 @@ class FeedManager:
         return set()
 
     # -- fetching --------------------------------------------------------
+    def _get(self, url: str, timeout: int, abuse_ch: bool = False) -> str:
+        headers = {"User-Agent": "SentinelWallUTM/0.1"}
+        if abuse_ch and self.auth_key:
+            headers["Auth-Key"] = self.auth_key
+        req = urllib.request.Request(url, headers=headers)
+        with self._opener(req, timeout=timeout) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+
     def fetch_feed(self, name: str, timeout: int = 30) -> dict:
         """Fetch one feed. Returns a result dict; on failure the feed's
         status stays whatever it honestly was before."""
         meta = FEED_SOURCES[name]
-        req = urllib.request.Request(
-            meta["url"], headers={"User-Agent": "SentinelWallUTM/0.1"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            text = resp.read().decode("utf-8", errors="replace")
+        text = self._get(meta["url"], timeout,
+                         abuse_ch="abuse.ch" in meta["url"])
         if meta["format"] == "hosts":
             entries = len(parse_hosts(text))
             dest = self.feeds_dir / "stevenblack.hosts"
@@ -184,6 +198,31 @@ class FeedManager:
         self.status_path.write_text(json.dumps(status, indent=2))
         return {"feed": name, "entries": entries, "ok": True}
 
+    def fetch_hash_set(self, timeout: int = 30) -> dict:
+        """Fetch the MalwareBazaar recent SHA-256 export. abuse.ch
+        requires the owner's Auth-Key for this endpoint; without one
+        the result says so instead of failing mysteriously."""
+        if not self.auth_key:
+            return {"feed": "malwarebazaar_hashes", "ok": False,
+                    "error": "needs the owner's abuse.ch Auth-Key "
+                             "(Settings page) — the export is not "
+                             "public anymore"}
+        text = self._get(MALWAREBAZAAR_EXPORT_URL, timeout, abuse_ch=True)
+        entries = len(parse_hash_set(text))
+        if entries == 0:
+            return {"feed": "malwarebazaar_hashes", "ok": False,
+                    "error": "the export returned no hashes — the key "
+                             "may be invalid or the export format "
+                             "changed; nothing was stored"}
+        dest = self.feeds_dir / "malwarebazaar_hashes.txt"
+        dest.write_text(text)
+        status = self._status()
+        status["malwarebazaar_hashes"] = {"fetched_at": time.time(),
+                                          "entries": entries}
+        self.status_path.write_text(json.dumps(status, indent=2))
+        return {"feed": "malwarebazaar_hashes", "entries": entries,
+                "ok": True}
+
     def fetch_all(self) -> list[dict]:
         results = []
         for name in FEED_SOURCES:
@@ -191,4 +230,9 @@ class FeedManager:
                 results.append(self.fetch_feed(name))
             except Exception as exc:  # network down, 403, timeout — recorded, not hidden
                 results.append({"feed": name, "ok": False, "error": str(exc)})
+        try:
+            results.append(self.fetch_hash_set())
+        except Exception as exc:
+            results.append({"feed": "malwarebazaar_hashes", "ok": False,
+                            "error": str(exc)})
         return results

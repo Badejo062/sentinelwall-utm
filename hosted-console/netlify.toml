@@ -1,0 +1,10 @@
+# SentinelWall UTM — hosted central console (Wave 5)
+# Unified Threat Management
+#
+# NOT DEPLOYED. Deployment happens only on the owner's explicit
+# go-ahead (see README.md in this folder for the deploy steps and
+# the environment variables that must be set first).
+
+[build]
+  publish = "public"
+  functions = "functions"

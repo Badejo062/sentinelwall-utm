@@ -13,10 +13,17 @@ IDS, IPS, antivirus, and content/DNS filtering — fed by live, free
 threat intelligence, with a quarantine vault and plain-English alerts.
 
 **Project Manager:** Tope Badejo
-**Status:** Wave 1 built (macOS agent + local console); packaging wave
-built (DEC-05) — SentinelWall now assembles as a macOS application
-with a first-run sign-in; the on-Mac install test is a separate step
-performed with the owner present.
+**Status:** Wave 1 engine + DEC-05 packaging built; on-Mac install
+test completed with the owner (Dec 29, 2026, 70/100 — the three
+remaining deductions are the owner-side activation steps). On the
+owner's "build everything" direction, six further stages were built
+the same day: VPN (DEC-06), activation features, Wave 3 (honeypot +
+replay), Wave 4 (copilot + scam defenses + compliance), Wave 5
+(hosted central console — **built, tested locally, not deployed**),
+and Stage 6 distribution readiness (DEC-08). Identifiers are
+masked by default in every console surface (DEC-07).
+**Tests:** 122 Python tests passing, plus 8 Node tests for the
+hosted-console functions.
 **Cost to build and run Waves 1–4:** $0 (open source + free feeds).
 
 ## Project documents (the PM set)
@@ -31,6 +38,7 @@ performed with the owner present.
 | [Jira Ticket List](docs/JIRA_TICKETS.md) | Epics and stories SWL-101… with assignees and traceability rules |
 | [Living Record](docs/LIVING_RECORD.md) | Weekly narrative, blockers, decisions, audit trail, API notes |
 | [Style Guide](docs/STYLE_GUIDE.md) | APA 7th edition + Times New Roman document standard |
+| [Distribution Plan](docs/DISTRIBUTION.md) | Install routes, store-readiness checklists, signing/entitlement gates (DEC-08) |
 
 Documents follow APA style (7th edition) per the project style guide.
 
@@ -62,6 +70,34 @@ Documents follow APA style (7th edition) per the project style guide.
   plain English with evidence lines, policies, feed status, DNS log.
   No sample data: a feed shows "current" only after a real fetch.
 
+## What the December 29 stages added
+
+- **VPN (DEC-06)** — WireGuard tunnel in the app: import a `.conf`,
+  generate a keypair, connect/disconnect, pf kill switch. Status is
+  read from the real interfaces; nothing is simulated.
+- **Activation pages** — Antivirus (ClamAV version, signature
+  freshness, freshclam, on-demand scans), Settings for the abuse.ch
+  Auth-Key (0600, never echoed; unlocks the URLhaus and
+  MalwareBazaar loaders), and an Enforcement panel that reads back
+  whether pf rules and DNS pointing are really in effect.
+- **Honeypot + Attack Replay (Wave 3)** — a Cowrie log importer
+  (real lines only; "not connected" until a log exists) and an
+  incident timeline rebuilt from the store's own records.
+- **Copilot + scam defenses (Wave 4)** — propose-only plain-English
+  alert help, a paste-in "Check this message" analyzer, typosquat
+  watch + RDAP domain-age signals (warn-first), and NIST CSF /
+  HIPAA compliance snapshots scored from real device state.
+- **Hosted central console (Wave 5)** — `hosted-console/` is a
+  Netlify-ready multi-device console with token-authenticated
+  ingest; the agent syncs only when the owner enables it (off by
+  default). **Built and tested locally; not deployed.**
+- **Distribution (Stage 6)** — `app/make_dmg.sh` drag-to-install
+  disk image, MSIX groundwork for Windows, and
+  `docs/DISTRIBUTION.md` with the honest store gates.
+- **Identifier masking (DEC-07)** — Device ID, MAC, and IPs are
+  masked by default everywhere they appear; full values only on an
+  explicit reveal click.
+
 ## Honest limits (also stated in the console)
 
 - File protection is **on-arrival scanning** (seconds), not kernel
@@ -74,6 +110,33 @@ Documents follow APA style (7th edition) per the project style guide.
 - Apps with hard-coded DNS-over-HTTPS can bypass local DNS filtering;
   the mitigation is labeled partial.
 
+## Installing SentinelWall (for everyone)
+
+**On a Mac — three steps:**
+
+1. Open the **SentinelWall.dmg** file you received. A window shows
+   the SentinelWall app and your Applications folder.
+2. Drag **SentinelWall** into **Applications**.
+3. Open **SentinelWall** from Applications. The very first time,
+   macOS may say it cannot verify the developer: right-click the
+   app, choose **Open**, then **Open** again. (That prompt
+   disappears once the app is Apple-notarized — see
+   `docs/DISTRIBUTION.md`. You only do this once.)
+
+The app opens with one short form: your name and your email. Fill
+it in once and you are done — SentinelWall sets itself up, learns
+what computer it is on by itself, starts automatically whenever
+you log in, and quietly protects the machine in the background.
+Open the app any time to see your protection status. To remove
+it, delete SentinelWall from Applications like any other app.
+
+**On Windows:** the Windows edition is being built (Wave 2) and
+will be distributed through the Microsoft Store, where installing
+is one click on "Get". It is not available yet, and this page will
+say so until it is — the packaging groundwork lives in
+`app/windows/`, and the full distribution picture is in
+`docs/DISTRIBUTION.md`.
+
 ## Install it as an app (macOS)
 
 Per owner decision DEC-05, SentinelWall is used as a packaged
@@ -82,6 +145,7 @@ application — never as a Terminal routine:
 ```bash
 app/build_app.sh        # assemble app/SentinelWall.app from source
 app/install.sh          # install to ~/Applications + LaunchAgent
+app/make_dmg.sh         # package as a drag-to-Applications disk image
 ```
 
 Then open **SentinelWall UTM** from Applications like any other app:
@@ -115,7 +179,8 @@ python3 -m sentinelwall.agent status        # device + engine status
 python3 -m sentinelwall.agent scan FILE     # scan one file now
 python3 -m sentinelwall.agent update-feeds  # fetch StevenBlack/URLhaus
 python3 console/app.py                      # console on 127.0.0.1:8787
-python3 -m unittest discover -s tests       # 41 tests
+python3 -m unittest discover -s tests       # 122 tests
+node --test tests/hosted/hosted.test.js     # 8 hosted-function tests
 ```
 
 ## Roadmap
@@ -123,7 +188,10 @@ python3 -m unittest discover -s tests       # 41 tests
 Wave 1 — macOS agent + console (Device Zero: the owner's MacBook) ·
 Packaging wave (DEC-05) — macOS app bundle, first-run sign-in,
 auto-start; Windows packaging groundwork · Wave 2 — Windows agent
-parity as an application (same test script, both platforms) ·
-Wave 3 — Cowrie honeypot + attack replay · Wave 4 — Copilot verdicts,
-lookalike/NRD checks, anomaly baselines, compliance snapshots ·
-Wave 5 — Hosted central console + portfolio packaging.
+parity as an application (same test script, both platforms) — the
+one wave not yet built · Wave 3 — Cowrie honeypot + attack replay
+(built Dec 29, 2026) · Wave 4 — Copilot, lookalike/NRD checks,
+compliance snapshots (built Dec 29, 2026) · Wave 5 — Hosted central
+console (built Dec 29, 2026; deployment is the owner's decision) ·
+Stage 6 — Distribution readiness (built Dec 29, 2026; store
+accounts are the owner's purchases, per docs/DISTRIBUTION.md).
