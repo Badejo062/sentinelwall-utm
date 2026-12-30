@@ -31,6 +31,7 @@ from .quarantine import Vault
 from .ratguard import match_process
 from .scanner import FolderWatcher, ScanPipeline
 from .store import Store
+from .vpn import VpnManager
 
 
 def build_agent(config: Config):
@@ -179,6 +180,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "run":
         ctx = build_agent(config)
+        # DEC-09: one auto-connect attempt at startup, only when
+        # the owner turned it on (off by default). The attempt and
+        # its real outcome are audit-logged by the manager; a
+        # refusal (administrator rights) leaves the tunnel down
+        # and never stops the agent.
+        try:
+            attempt = VpnManager(config,
+                                 ctx["store"]).autoconnect_attempt()
+            if attempt.get("attempted"):
+                print(f"VPN auto-connect for "
+                      f"{attempt.get('config')}: "
+                      f"{'connected' if attempt.get('ok') else attempt.get('reason')}")
+        except Exception as exc:  # auto-connect must never stop the agent
+            print(f"VPN auto-connect attempt errored: {exc}")
         watcher = FolderWatcher(ctx["pipeline"], config.watch_folders)
         sinkhole = SinkholeServer(
             ctx["blocklist"], upstream=config.dns_upstream,

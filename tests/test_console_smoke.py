@@ -23,6 +23,7 @@ pages = {
     "feeds": console.page_feeds,
     "dns": console.page_dns,
     "vpn": console.page_vpn,
+    "diagnostics": console.page_diagnostics,
     "antivirus": console.page_antivirus,
     "enforcement": console.page_enforcement,
     "settings": console.page_settings,

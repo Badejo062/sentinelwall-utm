@@ -34,7 +34,7 @@ values). The shared suite is green in the build sandbox; **the
 DEC-02 parity run on the owner's actual Windows machine is still
 pending and is the wave's exit criterion — parity is not claimed
 until the same suite passes there.**
-**Tests:** 180 Python tests passing, plus 8 Node tests for the
+**Tests:** 227 Python tests passing, plus 8 Node tests for the
 hosted-console functions.
 **Cost to build and run Waves 1–4:** $0 (open source + free feeds).
 
@@ -119,6 +119,31 @@ Documents follow APA style (7th edition) per the project style guide.
 - **Identifier masking (DEC-07)** — Device ID, MAC, and IPs are
   masked by default everywhere they appear; full values only on an
   explicit reveal click.
+- **VPN completion + Diagnostics (DEC-09)** — the VPN page now
+  opens with a guided Setup checklist whose five steps (tools →
+  configuration → peer → connect → verify) are read back from the
+  machine, with "connected" claimed only on a fresh handshake. A
+  device-to-device generator pairs two of the owner's own machines
+  (Mac ↔ Windows) from the 10.66.0.0/24 tunnel range: keys are
+  generated on each machine, the hand-off text carries public keys
+  and a placeholder only — a private key never crosses, and a
+  hand-off carrying a real foreign private key is refused.
+  Auto-connect at login is an explicit setting (off by default;
+  the agent attempts one connect at startup and audit-logs the real
+  outcome). Full-tunnel mode is a reversible switch per
+  configuration, and the kill switch now has an apply path with
+  pfctl read-back verification (the Windows label stays honest:
+  use WireGuard for Windows' own block-untunneled option). The new
+  **Diagnostics** page runs one-button live checks of every engine
+  — sinkhole round-trip, the EICAR standard test file through the
+  real pipeline (quarantined, verified, securely deleted), a vault
+  round-trip, feed freshness, AV presence, permission-watch
+  readability, firewall read-back, and a VPN honesty check that
+  fails any "connected" claim without a fresh handshake — and
+  stores the last run locally. The same wave hardened the store,
+  vault, feeds, enrollment, policy loader, DNS parser, and console
+  POST handling against corrupt files and malformed input, each
+  fix covered by tests (see docs/LIVING_RECORD.md).
 
 ## Honest limits (also stated in the console)
 
@@ -233,7 +258,7 @@ python3 -m sentinelwall.agent status        # device + engine status
 python3 -m sentinelwall.agent scan FILE     # scan one file now
 python3 -m sentinelwall.agent update-feeds  # fetch StevenBlack/URLhaus
 python3 console/app.py                      # console on 127.0.0.1:8787
-python3 -m unittest discover -s tests       # 180 tests
+python3 -m unittest discover -s tests       # 227 tests
 node --test tests/hosted/hosted.test.js     # 8 hosted-function tests
 ```
 

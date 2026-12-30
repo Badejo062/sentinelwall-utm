@@ -342,6 +342,78 @@ claim: the same suite must pass on the owner's actual Windows
 machine. That run is still pending and is Wave 2's exit criterion;
 this document does not claim it.
 
+## 10. VPN Completion and Diagnostics (DEC-09)
+
+The DEC-09 wave completed the VPN as software and added the
+diagnostics layer, without changing the DEC-06 honesty contract:
+state is read back from the machine, and no claim outruns its
+evidence.
+
+- **Guided setup as a state machine** (`VpnManager.setup_state`).
+  Five steps — tools, configuration, peer, connect, verify — each
+  computed from live reads (`wg` presence, stored configurations,
+  the parsed peer, `wg show` handshake ages). The verify step is
+  "done" only when a handshake no older than
+  `HANDSHAKE_FRESH_SECONDS` (180 s) is read back. Platform install
+  guidance is data (`INSTALL_STEPS`), not prose scattered through
+  templates.
+- **Device-to-device pairing.** `generate_peer_pair` allocates two
+  addresses from the fixed tunnel range 10.66.0.0/24 against every
+  existing configuration and prior pair (conflict-checked,
+  including a warning when the machine's own LAN overlaps the
+  range). The security invariant is structural: the local
+  configuration — the only artifact containing a private key — is
+  written by the same `_store_config_text` path as imports
+  (0600, atomic), while the hand-off artifact is generated from a
+  separate template that contains the peer's public key, this
+  machine's public key, and the literal placeholder
+  `__PRIVATE_KEY_GENERATED_ON_THIS_MACHINE__`.
+  `complete_peer_config` enforces the invariant on receipt: a text
+  whose PrivateKey line holds a real non-placeholder key is
+  refused, so the application cannot be made to store another
+  machine's private key through this flow. Endpoint strings are
+  validated (`validate_endpoint`) before they can reach a pf rule.
+- **Auto-connect.** A setting in `vpn.json` (off by default). The
+  agent's run mode calls `autoconnect_attempt()` once at startup;
+  the attempt and its outcome are audit rows. A privilege refusal
+  leaves the tunnel down — the setting records intent, never a
+  fabricated success.
+- **Full-tunnel mode.** `set_tunnel_mode` rewrites the peer's
+  AllowedIPs between the recorded split value and
+  `0.0.0.0/0, ::/0`. The split value is recorded before the first
+  switch; a configuration that arrived full-tunnel from elsewhere
+  is never silently rewritten back, because its split value is
+  unknowable. The kill switch gained an apply path over the
+  existing `PfDriver` plus a read-back state (`kill_switch_state`)
+  derived from `pfctl -s rules`, and an off-ramp command that
+  reloads the policy anchor. On Windows the response carries the
+  honest label: no SentinelWall-loaded kill switch exists there.
+- **Diagnostics** (`sentinelwall/diagnostics.py`). Eight checks
+  behind one runner, each returning pass / fail / not-available
+  with evidence lines. Two design points matter. First, the file
+  checks (EICAR, vault round-trip) run against the REAL vault but
+  a THROWAWAY store, so a self-test can never plant a fake alert
+  in the owner's alert list; the run itself is the audit record
+  (`diagnostics.json` plus a `diagnostics_run` audit row). Second,
+  every check is wrapped: an exception becomes a fail result with
+  the error named, because a diagnostics page that crashes on a
+  broken engine would hide exactly what it exists to show. The DNS
+  check stubs only the upstream egress (a canned A record); the
+  parse → verdict → response path is the production code, over a
+  live loopback socket where the OS permits one.
+- **Hardening.** The same wave closed the robustness gaps the new
+  code paths exposed: store corruption recovery (damaged database
+  moved aside, recovery audit-logged), JSON guards mirroring the
+  one `events()` already had, atomic writes for the vault manifest
+  and feed status, a zero-entry refusal and a 64 MiB cap on feed
+  downloads, guarded loads for the device record and policy file,
+  a DNS label-length bound, and console POST input validation
+  (malformed `Content-Length` → 400, oversized → 413). Each fix
+  has a regression test in `tests/test_hardening.py`.
+
+The suite stands at 227 Python tests plus the 8 Node tests. The
+DEC-02 parity statement above is unchanged by this wave.
+
 ## References
 
 abuse.ch. (n.d.). *URLhaus and MalwareBazaar: Malware URL and sample
@@ -359,6 +431,10 @@ https://github.com/cowrie/cowrie
 
 Donenfeld, J. A. (n.d.). *WireGuard: Fast, modern, secure VPN
 tunnel*. https://www.wireguard.com/
+
+European Institute for Computer Antivirus Research. (n.d.). *The
+EICAR standard anti-virus test file*.
+https://www.eicar.org/download-anti-malware-testfile/
 
 MITRE. (2024). *Remote access tools: ScreenConnect (T1219.002)*.
 MITRE ATT&CK. https://attack.mitre.org/techniques/T1219/002/

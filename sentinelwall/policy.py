@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -78,11 +79,28 @@ class PolicySet:
 
     @classmethod
     def load(cls, path: Path, device_id: str) -> "PolicySet":
-        if not Path(path).exists():
+        path = Path(path)
+        if not path.exists():
             return cls(device_id=device_id)
-        data = json.loads(Path(path).read_text())
-        rules = [PolicyRule(**r) for r in data.get("rules", [])]
-        return cls(device_id=data.get("device_id", device_id), rules=rules)
+        try:
+            data = json.loads(path.read_text())
+            rules = [PolicyRule(**r) for r in data.get("rules", [])]
+            return cls(device_id=data.get("device_id", device_id),
+                       rules=rules)
+        except (OSError, ValueError, TypeError, KeyError,
+                AttributeError):
+            # A corrupt policies.json used to crash the agent at
+            # startup (and the console's policy page with it).
+            # Move the damaged file aside — preserved, never
+            # deleted — and start from the empty set; the next
+            # save rewrites a clean file (DEC-09 hardening).
+            aside = path.with_name(
+                f"{path.name}.corrupt-{int(time.time())}")
+            try:
+                path.replace(aside)
+            except OSError:
+                pass
+            return cls(device_id=device_id)
 
 
 class PolicyParseError(ValueError):

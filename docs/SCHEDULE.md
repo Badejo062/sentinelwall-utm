@@ -73,6 +73,30 @@ store accounts in docs/DISTRIBUTION.md (Partner Center identity
 values are the only remaining MSIX placeholders), and the Stage 5
 deployment decision.
 
+## Schedule Addendum (December 30, 2026 — DEC-09: VPN Completion + Diagnostics + Hardening)
+
+Under the owner's December 29, 2026 direction ("complete all the
+VPN process and more — everything massive — the best Security UTM
+platform"), the DEC-09 wave was built in the workspace: the guided
+VPN Setup flow, the device-to-device tunnel generator, the
+auto-connect option, the full-tunnel switch and kill-switch apply
+path with read-back verification, the Diagnostics page, and an
+evidence-based hardening pass across the store, vault, feeds,
+enrollment, policy loader, DNS parser, and console. The plan of
+record above is NOT re-baselined. Test evidence: 227 Python tests
+passing in the build sandbox (180 prior + 47 new) plus the 8/8
+Node tests, unchanged. **The DEC-09 completion bar is stated
+plainly: the VPN is complete as software; the field proof — a
+demonstrated real tunnel handshake on the owner's machine, run as
+an owner session — is still outstanding and is this wave's exit
+criterion.** Also still owner-gated and unchanged: the DEC-02
+Windows parity run, the Mac activation steps (ClamAV install, the
+abuse.ch Auth-Key, Full Disk Access for the app, the pf/DNS admin
+steps), the store accounts in docs/DISTRIBUTION.md, and the
+Stage 5 deployment decision. docs/DISTRIBUTION.md is unaffected
+by this wave: nothing about packaging, signing, or store
+readiness changed.
+
 ## Gantt (Plan of Record)
 
 ```

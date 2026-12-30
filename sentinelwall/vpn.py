@@ -6,6 +6,15 @@ configuration, connect / disconnect, see the real status — with a
 pf-based kill switch. It is built on the system WireGuard tools
 (`wg` / `wg-quick`) when they are installed.
 
+DEC-09 (Dec 29, 2026) completes the VPN process in this module:
+a guided setup state machine driven by real checks; a
+device-to-device tunnel generator (the owner's own machines as
+WireGuard peers — private keys are generated on, and never leave,
+the machine they belong to); an auto-connect-at-login setting the
+agent acts on once at startup; full-tunnel mode as an explicit,
+reversible choice; and a kill-switch apply path with read-back
+verification.
+
 Honesty rules, same as the rest of the codebase:
 - Tunnel status comes from real interface state (`wg show`). This
   module never reports "connected" without a live interface AND a
@@ -33,7 +42,8 @@ import sys
 import time
 from pathlib import Path
 
-from .pf import ANCHOR_NAME, PfDriver
+from . import platform as sw_platform
+from .pf import ANCHOR_NAME, PfDriver, build_pfctl_commands
 
 # A handshake older than this is not evidence of a live tunnel.
 HANDSHAKE_FRESH_SECONDS = 180
@@ -56,16 +66,92 @@ ADMIN_NOTE_WINDOWS = (
     "(/installtunnelservice and /uninstalltunnelservice)."
 )
 
+# ---------------------------------------------------------------------------
+# DEC-09 — guided setup, device-to-device tunnels, auto-connect
+# ---------------------------------------------------------------------------
+
+# Exact install steps shown by the guided setup when the WireGuard
+# tools are missing. Installing system software is always the
+# owner's step; SentinelWall never installs it itself.
+INSTALL_STEPS = {
+    "macos": (
+        "Install WireGuard on this Mac: get the free WireGuard app "
+        "from the Mac App Store, or — if you use Homebrew — run "
+        "`brew install wireguard-tools` in Terminal. SentinelWall "
+        "does not install system software itself."),
+    "windows": (
+        "Install WireGuard for Windows from "
+        "https://www.wireguard.com/install/ — it provides wg.exe "
+        "and wireguard.exe in C:\\Program Files\\WireGuard. "
+        "SentinelWall does not install system software itself."),
+    "linux": (
+        "Install wireguard-tools with your distribution's package "
+        "manager (for example `sudo apt install wireguard-tools`). "
+        "SentinelWall does not install system software itself."),
+}
+
+# Device-to-device tunnels (DEC-09) live in a fixed private range
+# that consumer LANs essentially never use, so the tunnel cannot
+# collide with the home/office network it runs on. Allocation is
+# checked against every existing configuration before assignment.
+TUNNEL_NETWORK = "10.66.0.0/24"
+TUNNEL_PREFIX = "10.66.0"
+DEFAULT_LISTEN_PORT = 51820
+
+# Placeholder written into the hand-off text for the OTHER machine
+# where that machine's own private key belongs. The key itself is
+# generated on that machine and substituted there by
+# complete_peer_config() — a private key never travels inside the
+# hand-off text, the UI, or this app's storage for another machine.
+PRIVATE_KEY_PLACEHOLDER = "__PRIVATE_KEY_GENERATED_ON_THIS_MACHINE__"
+# Same idea for the peer's public key when the owner generates a
+# pair before knowing it (public keys are safe to share; the
+# placeholder simply marks "not filled in yet" so the setup flow
+# can refuse to call the peer configured).
+PUBLIC_KEY_PLACEHOLDER = "__PUBLIC_KEY_FROM_THE_OTHER_MACHINE__"
+
+_WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+
 
 # ---------------------------------------------------------------------------
 # WireGuard .conf parsing
 # ---------------------------------------------------------------------------
 
-def parse_config(text: str) -> dict:
+# An endpoint host goes into generated pf rules (kill switch) and
+# shell-free command lines, so it is restricted to the characters a
+# hostname, IPv4 address, or bracketed IPv6 address can contain —
+# anything else (spaces, newlines, shell/pf metacharacters) is
+# refused at parse time, before it can reach a rules file.
+_ENDPOINT_HOST_RE = re.compile(
+    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+    r"|\[[0-9A-Fa-f:]+\])$")
+
+
+def validate_endpoint(endpoint: str) -> None:
+    """Raise ValueError unless `endpoint` is host:port with a sane
+    host and a numeric port in range."""
+    host, port = split_endpoint(endpoint)
+    if not _ENDPOINT_HOST_RE.match(host or ""):
+        raise ValueError(
+            f"Endpoint host {host!r} contains characters a hostname "
+            "or IP address cannot contain — refusing the "
+            "configuration before it can reach a firewall rule.")
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError(
+            f"Endpoint port {port!r} is not a number between 1 "
+            "and 65535.")
+
+
+def parse_config(text: str, require_endpoint: bool = True) -> dict:
     """Parse a WireGuard .conf into {interface: {...}, peers: [...]}.
 
     Raises ValueError with a plain-language message on anything that
-    is not a usable client configuration."""
+    is not a usable client configuration. `require_endpoint` stays
+    True for imported client configurations (DEC-06: no endpoint =
+    no server to connect to). Device-to-device configurations
+    (DEC-09) may legitimately omit Endpoint — a peer whose address
+    is learned from its first incoming packet — so the generator
+    and the peer-completion path parse with require_endpoint=False."""
     sections: dict[str, dict] = {}
     peers: list[dict] = []
     current: dict | None = None
@@ -101,8 +187,11 @@ def parse_config(text: str) -> dict:
         if not peer.get("publickey"):
             raise ValueError("A [Peer] section is missing its PublicKey.")
         if not peer.get("endpoint"):
-            raise ValueError("A [Peer] section is missing its Endpoint "
-                             "(the server address).")
+            if require_endpoint:
+                raise ValueError("A [Peer] section is missing its "
+                                 "Endpoint (the server address).")
+        else:
+            validate_endpoint(peer["endpoint"])
     return {"interface": iface, "peers": peers}
 
 
@@ -183,17 +272,40 @@ def parse_wg_show(text: str) -> list[dict]:
 # the existing PfDriver and stays dry-run unless the caller says apply)
 # ---------------------------------------------------------------------------
 
+_INTERFACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
+
+
 def render_kill_switch_rules(endpoint_host: str, endpoint_port: str,
                              tunnel_interface: str) -> str:
     """pf rules that pass traffic ONLY to the VPN endpoint (UDP) or
     out through the tunnel interface. Everything else out is dropped,
     so a dead tunnel cannot leak traffic onto the open network.
 
+    The interface name and endpoint are interpolated into pf syntax,
+    so both are validated against the characters they can legitimately
+    contain — a crafted value (a newline, a pf keyword) is refused
+    here rather than smuggled into a rules file.
+
     Honest limits, stated in the generated file: the tunnel interface
     name must match the interface the tunnel actually created
     (wg0 on Linux, a utunN on macOS — check `wg show`), and these
     rules load into the same com.sentinelwall anchor as the firewall
     driver; loading them needs admin rights, like every pf apply."""
+    if not _INTERFACE_RE.match(tunnel_interface or ""):
+        raise ValueError(
+            f"Tunnel interface name {tunnel_interface!r} contains "
+            "characters an interface name cannot contain — refusing "
+            "to generate rules from it.")
+    if not _ENDPOINT_HOST_RE.match(endpoint_host or ""):
+        raise ValueError(
+            f"Endpoint host {endpoint_host!r} contains characters "
+            "a hostname or IP address cannot contain — refusing to "
+            "generate rules from it.")
+    if not str(endpoint_port).isdigit() \
+            or not 1 <= int(endpoint_port) <= 65535:
+        raise ValueError(
+            f"Endpoint port {endpoint_port!r} is not a number "
+            "between 1 and 65535.")
     return (
         "# SentinelWall UTM — VPN kill switch (generated, do not hand-edit).\n"
         "# Traffic may leave this machine ONLY to the VPN server itself\n"
@@ -223,7 +335,7 @@ class VpnManager:
     real platform."""
 
     def __init__(self, config, store=None, which=None, run=None,
-                 is_windows: bool | None = None):
+                 is_windows: bool | None = None, pf_driver=None):
         self.config = config
         self.store = store
         self.dir = Path(config.data_dir) / "vpn"
@@ -234,6 +346,9 @@ class VpnManager:
         self._run = run or self._default_run
         self._is_windows = (sys.platform.startswith("win")
                             if is_windows is None else is_windows)
+        # Injectable so tests can fake pf read-back/apply; production
+        # uses the real driver (which itself refuses off-macOS).
+        self._pf = pf_driver if pf_driver is not None else PfDriver()
 
     @staticmethod
     def _default_run(argv: list[str], timeout: int = 20,
@@ -270,32 +385,54 @@ class VpnManager:
         return {}
 
     def _save_meta(self, meta: dict) -> None:
-        self.meta_path.write_text(json.dumps(meta, indent=2))
+        # Atomic replace: a crash mid-write must not leave a torn
+        # vpn.json behind (the reader tolerates corruption by
+        # forgetting every config — valid files deserve better).
+        tmp = self.meta_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(meta, indent=2))
+        os.replace(tmp, self.meta_path)
 
     def _audit(self, action: str, detail: dict) -> None:
         if self.store is not None:
             self.store.audit("vpn", action, detail)
 
     # -- imported configurations -------------------------------------------
-    def import_config(self, name: str, text: str) -> dict:
-        """Validate and store a WireGuard .conf (0600, local only).
-        The private key inside is never returned, logged, or audited."""
-        name = re.sub(r"[^A-Za-z0-9_-]+", "-", (name or "").strip()).strip("-")
+    @staticmethod
+    def _clean_name(name: str) -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9_-]+", "-",
+                         (name or "").strip()).strip("-")
+        return cleaned[:64]
+
+    def _store_config_text(self, name: str, text: str,
+                           require_endpoint: bool = True,
+                           audit_action: str = "vpn_config_imported"
+                           ) -> dict:
+        """Validate and store a WireGuard .conf (0600, local only,
+        written atomically). The private key inside is never
+        returned, logged, or audited."""
+        name = self._clean_name(name)
         if not name:
             raise ValueError("Give the configuration a name, "
                              "for example 'office' or 'home-server'.")
-        parsed = parse_config(text)
+        parsed = parse_config(text, require_endpoint=require_endpoint)
         dest = self.dir / f"{name}.conf"
-        dest.write_text(text)
-        os.chmod(dest, 0o600)
+        tmp = dest.with_suffix(".conf.tmp")
+        tmp.write_text(text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, dest)
         meta = self._meta()
         meta.setdefault("configs", {})[name] = {
             **config_summary(parsed),
             "imported_at": time.time(),
         }
         self._save_meta(meta)
-        self._audit("vpn_config_imported", {"name": name})
+        self._audit(audit_action, {"name": name})
         return {"name": name, **config_summary(parsed)}
+
+    def import_config(self, name: str, text: str) -> dict:
+        """Validate and store a WireGuard .conf (0600, local only).
+        The private key inside is never returned, logged, or audited."""
+        return self._store_config_text(name, text)
 
     def configs(self) -> list[dict]:
         meta = self._meta()
@@ -495,11 +632,12 @@ class VpnManager:
         rules = render_kill_switch_rules(host, port, tunnel_interface)
         anchor = Path(self.config.data_dir) / "sentinelwall-killswitch.anchor"
         anchor.write_text(rules)
-        result = PfDriver().apply(str(anchor), apply=False)
+        result = self._pf.apply(str(anchor), apply=False)
         out = {"ok": True, "rules": rules, "anchor": ANCHOR_NAME,
                "dry_run": result.dry_run, "applied": result.applied,
                "commands": [" ".join(c) for c in result.commands],
-               "reason": result.reason}
+               "reason": result.reason,
+               "verify": self.kill_switch_state(tunnel_interface)}
         if self._is_windows:
             out["note"] = ("The kill switch is currently generated "
                            "only as macOS pf rules. The Windows "
@@ -507,3 +645,694 @@ class VpnManager:
                            "preview does not load on Windows — it is "
                            "shown for review, not enforcement.")
         return out
+
+    # -- kill switch: apply + read-back (DEC-09) ------------------------------
+    def kill_switch_state(self, tunnel_interface: str = "wg0") -> dict:
+        """Read the live pf anchor back and say whether the kill
+        switch is really loaded. 'cannot tell' when pfctl cannot
+        read here (not macOS, or admin needed to inspect) — the
+        state is never assumed from the fact that rules were
+        generated."""
+        live = self._pf.current_rules()
+        if live is None:
+            return {"state": "cannot tell",
+                    "detail": "pfctl cannot read the live anchor "
+                              "here (this is not a Mac, or reading "
+                              "needs admin rights), so the kill "
+                              "switch state is not assumed."}
+        if "block drop out all" in live \
+                and f"on {tunnel_interface}" in live:
+            return {"state": "applied",
+                    "detail": f"The live {ANCHOR_NAME} anchor holds "
+                              f"the kill-switch rules for "
+                              f"{tunnel_interface}, read back with "
+                              "pfctl."}
+        return {"state": "not applied",
+                "detail": "The live anchor does not hold the "
+                          "kill-switch rules — generating them "
+                          "changed nothing on the machine."}
+
+    def kill_switch_apply(self, name: str,
+                          tunnel_interface: str = "wg0") -> dict:
+        """Load the kill-switch rules for real (macOS, via the pf
+        driver). The driver itself only truly loads on macOS with
+        pfctl; a refusal returns the exact sudo command for the
+        owner — never a silent escalation. Every result carries
+        the read-back verification."""
+        preview = self.kill_switch_preview(name, tunnel_interface)
+        if not preview["ok"]:
+            return preview
+        if self._is_windows:
+            return {**preview, "applied": False,
+                    "reason": "There is no SentinelWall-loaded kill "
+                              "switch on Windows yet. The WireGuard "
+                              "for Windows app has its own 'Block "
+                              "untunneled traffic' option per tunnel "
+                              "— use that for this configuration; "
+                              "this preview does not load on "
+                              "Windows."}
+        anchor = Path(self.config.data_dir) / \
+            "sentinelwall-killswitch.anchor"
+        result = self._pf.apply(str(anchor), apply=True)
+        admin_command = None
+        if not result.applied:
+            load = build_pfctl_commands(str(anchor))[0]
+            admin_command = "sudo " + " ".join(load)
+        return {"ok": True, "rules": preview["rules"],
+                "anchor": ANCHOR_NAME, "applied": result.applied,
+                "dry_run": result.dry_run,
+                "commands": [" ".join(c) for c in result.commands],
+                "reason": result.reason,
+                "admin_command": admin_command,
+                "verify": self.kill_switch_state(tunnel_interface)}
+
+    def kill_switch_off_command(self) -> str:
+        """The command that turns the kill switch off: reload the
+        policy anchor (loading a pf anchor file replaces its
+        contents, so the generated policy rules take the anchor
+        back). Text only — the owner runs it with sudo; nothing
+        here executes it."""
+        anchor = Path(self.config.data_dir) / \
+            sw_platform.firewall_artifact_name(
+                "windows" if self._is_windows else None)
+        load = build_pfctl_commands(str(anchor))[0]
+        return "sudo " + " ".join(load)
+
+    # -- guided setup (DEC-09) --------------------------------------------------
+    def _platform_key(self) -> str:
+        if self._is_windows:
+            return "windows"
+        return "macos" if sys.platform == "darwin" else "linux"
+
+    def _read_config_text(self, name: str) -> str:
+        dest = self.dir / f"{name}.conf"
+        if not dest.exists():
+            raise ValueError(f"No imported configuration named {name!r}.")
+        return dest.read_text()
+
+    def _parsed(self, name: str) -> dict | None:
+        try:
+            return parse_config(self._read_config_text(name),
+                                require_endpoint=False)
+        except (OSError, ValueError):
+            return None
+
+    def setup_state(self, config_name: str | None = None) -> dict:
+        """The guided VPN Setup flow as a state machine over REAL
+        checks: tools → configuration → peer → connect → verify.
+        Each step is 'done', 'current' (the one to do now), or
+        'todo'. Nothing is inferred: 'verify' is done only when a
+        live handshake no older than HANDSHAKE_FRESH_SECONDS is
+        read back from `wg show`."""
+        tools = self.tools()
+        configs = self.configs()
+        chosen = None
+        if config_name:
+            chosen = next((c for c in configs
+                           if c["name"] == config_name), None)
+        elif configs:
+            chosen = configs[0]
+        status = self.status()
+        steps: list[dict] = []
+
+        if tools["installed"]:
+            steps.append({
+                "id": "tools", "state": "done",
+                "title": "WireGuard tools installed",
+                "detail": "wg was found on this machine.",
+                "action": None})
+        else:
+            steps.append({
+                "id": "tools", "state": "current",
+                "title": "Install the WireGuard tools",
+                "detail": "WireGuard tools (wg) are not installed "
+                          "on this machine, so no tunnel can run "
+                          "yet — and none is simulated.",
+                "action": INSTALL_STEPS[self._platform_key()]})
+
+        if chosen:
+            steps.append({
+                "id": "configuration", "state": "done",
+                "title": "Configuration present",
+                "detail": f"“{chosen['name']}” is imported and "
+                          "stored on this machine.",
+                "action": None})
+        else:
+            steps.append({
+                "id": "configuration",
+                "state": "current" if tools["installed"] else "todo",
+                "title": "Add a configuration",
+                "detail": "Import a WireGuard .conf, or generate a "
+                          "device-to-device tunnel below to connect "
+                          "two of your own machines with no "
+                          "subscription and no third party.",
+                "action": "Use the import form or the "
+                          "device-to-device generator on this page."})
+
+        peer_state, peer_detail = "todo", \
+            "Waits for a configuration."
+        if chosen:
+            parsed = self._parsed(chosen["name"])
+            if parsed is None:
+                peer_state, peer_detail = "current", \
+                    (f"“{chosen['name']}” could not be re-read — "
+                     "remove it and import it again.")
+            else:
+                peer = parsed["peers"][0]
+                pubkey = peer.get("publickey", "")
+                if pubkey == PUBLIC_KEY_PLACEHOLDER:
+                    peer_state, peer_detail = "current", \
+                        ("The peer's public key is still the "
+                         "placeholder — paste the other machine's "
+                         "public key (shown on its VPN page; public "
+                         "keys are safe to share) with 'Set peer "
+                         "public key' below.")
+                elif not pubkey:
+                    peer_state, peer_detail = "current", \
+                        "The configuration has a peer with no " \
+                        "public key."
+                elif not peer.get("endpoint"):
+                    peer_state = "done"
+                    peer_detail = (
+                        "Peer key is set. No Endpoint is set: this "
+                        "machine can only be found by the peer, so "
+                        "start the tunnel on the other machine "
+                        "first, or add its Endpoint.")
+                else:
+                    peer_state = "done"
+                    peer_detail = ("Peer key and endpoint are set "
+                                   f"({peer['endpoint']}).")
+        steps.append({"id": "peer", "state": peer_state,
+                      "title": "Peer configured",
+                      "detail": peer_detail, "action": None})
+
+        connected = status["state"] == "connected"
+        if connected:
+            steps.append({
+                "id": "connect", "state": "done",
+                "title": "Tunnel connected",
+                "detail": status["detail"], "action": None})
+        else:
+            steps.append({
+                "id": "connect",
+                "state": "current" if peer_state == "done" else "todo",
+                "title": "Connect",
+                "detail": "Use Connect on the configuration. "
+                          "Starting a tunnel needs administrator "
+                          "rights: if the system refuses, this page "
+                          "shows the exact command to run — "
+                          "SentinelWall never runs sudo silently.",
+                "action": None})
+
+        fresh_age = None
+        for iface in status["interfaces"]:
+            for peer in iface.get("peers", []):
+                age = peer.get("handshake_age_seconds")
+                if age is not None and (fresh_age is None
+                                        or age < fresh_age):
+                    fresh_age = age
+        if fresh_age is not None and fresh_age <= HANDSHAKE_FRESH_SECONDS:
+            steps.append({
+                "id": "verify", "state": "done",
+                "title": "Verified by handshake",
+                "detail": f"The newest handshake is {fresh_age} "
+                          "seconds old, read back from the live "
+                          "interface — the tunnel is proven up, "
+                          "not assumed.",
+                "action": None})
+        elif status["interfaces"]:
+            steps.append({
+                "id": "verify", "state": "current",
+                "title": "Verify the handshake",
+                "detail": "An interface is up, but no peer has "
+                          "handshaken recently, so the tunnel is "
+                          "NOT counted as connected. Check the "
+                          "endpoint and that the other side is "
+                          "running, then connect again.",
+                "action": None})
+        else:
+            steps.append({
+                "id": "verify", "state": "todo",
+                "title": "Verify the handshake",
+                "detail": "After connecting, this step reads the "
+                          "live handshake age back — 'connected' "
+                          "is claimed only on that proof.",
+                "action": None})
+
+        next_step = next((s["id"] for s in steps
+                          if s["state"] != "done"), None)
+        return {"steps": steps, "config": chosen["name"] if chosen
+                else None, "tunnel_state": status["state"],
+                "next_step": next_step,
+                "autoconnect": self.autoconnect_settings()}
+
+    # -- auto-connect at login (DEC-09) ---------------------------------------
+    def autoconnect_settings(self) -> dict:
+        ac = self._meta().get("autoconnect") or {}
+        return {"enabled": bool(ac.get("enabled")),
+                "config": ac.get("config")}
+
+    def set_autoconnect(self, enabled: bool,
+                        config_name: str | None = None) -> dict:
+        """Record the auto-connect choice in vpn.json. The agent
+        reads it once at startup (agent run mode) and attempts one
+        connect; a refusal (admin rights) is audited and the tunnel
+        stays down — the setting records intent, never a fake
+        success. Off by default."""
+        meta = self._meta()
+        if enabled:
+            if not config_name:
+                raise ValueError("Choose which configuration to "
+                                 "auto-connect.")
+            if config_name not in meta.get("configs", {}):
+                raise ValueError("No imported configuration named "
+                                 f"{config_name!r}.")
+        previous = meta.get("autoconnect") or {}
+        meta["autoconnect"] = {
+            "enabled": bool(enabled),
+            "config": config_name if enabled
+            else previous.get("config"),
+        }
+        self._save_meta(meta)
+        self._audit("vpn_autoconnect_set",
+                    {"enabled": bool(enabled),
+                     "config": meta["autoconnect"]["config"]})
+        return self.autoconnect_settings()
+
+    def autoconnect_attempt(self) -> dict:
+        """One startup auto-connect attempt (called by the agent).
+        Never raises the tunnel by stealth: the attempt and its
+        real outcome are audited either way."""
+        settings = self.autoconnect_settings()
+        if not settings["enabled"]:
+            return {"attempted": False,
+                    "reason": "Auto-connect is off."}
+        if not settings["config"]:
+            return {"attempted": False,
+                    "reason": "Auto-connect is on but no "
+                              "configuration is chosen."}
+        if self.interfaces():
+            return {"attempted": False,
+                    "config": settings["config"],
+                    "reason": "A tunnel interface is already up; "
+                              "nothing to do."}
+        result = self.connect(settings["config"])
+        self._audit("vpn_autoconnect_attempt",
+                    {"config": settings["config"],
+                     "ok": result["ok"],
+                     "needs_admin": bool(result.get("needs_admin"))})
+        return {"attempted": True, "config": settings["config"],
+                **result}
+
+    # -- device-to-device tunnel generator (DEC-09) ---------------------------
+    def _device_record(self) -> dict:
+        path = Path(self.config.data_dir) / "device.json"
+        try:
+            return json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _lan_ips(self) -> list[str]:
+        record = self._device_record()
+        try:
+            ips = json.loads(record.get("ips") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            ips = []
+        return [ip for ip in ips
+                if isinstance(ip, str) and "." in ip
+                and not ip.startswith("127.")]
+
+    def _local_label(self) -> str:
+        return self._device_record().get("hostname") \
+            or "this machine"
+
+    def _local_private_key(self) -> str | None:
+        if self.key_path.exists():
+            return self.key_path.read_text().strip() or None
+        return None
+
+    def _ensure_keypair(self) -> dict:
+        """This machine's keypair, generating it if needed.
+        Returns {ok, public_key} or {ok: False, reason}."""
+        public = self.client_public_key()
+        if public and self._local_private_key():
+            return {"ok": True, "public_key": public}
+        generated = self.generate_keypair()
+        if not generated["ok"]:
+            return {"ok": False, "reason": generated["reason"]}
+        return {"ok": True, "public_key": generated["public_key"]}
+
+    def used_tunnel_addresses(self) -> set[str]:
+        """Tunnel addresses already taken by imported configs and
+        previously generated pairs — the allocator never reuses
+        one."""
+        used: set[str] = set()
+        for cfg in self.configs():
+            for addr in (cfg.get("addresses") or "").split(","):
+                addr = addr.strip().split("/")[0].strip()
+                if addr:
+                    used.add(addr)
+        for pair in self._meta().get("peer_pairs", {}).values():
+            used.add(pair.get("local_address", ""))
+            used.add(pair.get("peer_address", ""))
+        used.discard("")
+        return used
+
+    def _allocate_tunnel_pair(self) -> tuple[str, str]:
+        used = self.used_tunnel_addresses()
+        free = [f"{TUNNEL_PREFIX}.{n}" for n in range(1, 255)
+                if f"{TUNNEL_PREFIX}.{n}" not in used]
+        if len(free) < 2:
+            raise ValueError(f"The {TUNNEL_NETWORK} tunnel range "
+                             "has no two free addresses left.")
+        return free[0], free[1]
+
+    def generate_peer_pair(self, peer_name: str,
+                           peer_public_key: str | None = None,
+                           peer_endpoint: str | None = None,
+                           local_endpoint: str | None = None,
+                           listen_port: int = DEFAULT_LISTEN_PORT
+                           ) -> dict:
+        """Generate a device-to-device tunnel between THIS machine
+        and one of the owner's other machines (DEC-09).
+
+        What happens, and what never happens:
+        - This machine's keypair is generated locally if needed.
+          Its private key goes ONLY into this machine's own stored
+          configuration (0600) — it is never returned here.
+        - The returned peer_config_text is the hand-off for the
+          other machine. It contains this machine's PUBLIC key and
+          a placeholder where the other machine's OWN private key
+          belongs; that machine fills it in locally with
+          complete_peer_config(). No private key crosses.
+        - Addresses come from 10.66.0.0/24, allocated against every
+          existing configuration (conflict-checked, including a
+          warning if this machine's LAN already uses that range).
+        - LAN operation works out of the box once both sides run.
+          Internet operation needs one side reachable from the
+          internet (a public endpoint / router port forwarding) —
+          stated in the hand-off text, never faked."""
+        peer_label = (peer_name or "").strip()
+        if not peer_label:
+            raise ValueError("Name the other machine, for example "
+                             "'Windows PC' or 'Studio Mac'.")
+        name = self._clean_name(f"pair-{peer_label}")
+        if (self.dir / f"{name}.conf").exists() \
+                or name in self._meta().get("configs", {}):
+            raise ValueError(
+                f"A tunnel named {name!r} already exists — remove "
+                "it first if you want to regenerate the pair.")
+        if peer_public_key and not _WG_KEY_RE.match(
+                peer_public_key.strip()):
+            raise ValueError("That does not look like a WireGuard "
+                             "public key (44 characters, ending "
+                             "with =). Public keys are safe to "
+                             "share — copy it from the other "
+                             "machine's VPN page.")
+        for endpoint in (peer_endpoint, local_endpoint):
+            if endpoint:
+                validate_endpoint(endpoint)
+        if not 1 <= int(listen_port) <= 65535:
+            raise ValueError("Listen port must be between 1 "
+                             "and 65535.")
+        keys = self._ensure_keypair()
+        if not keys["ok"]:
+            return {"ok": False, "reason": keys["reason"]}
+        local_public = keys["public_key"]
+        local_private = self._local_private_key()
+        local_addr, peer_addr = self._allocate_tunnel_pair()
+        label = self._local_label()
+        warnings: list[str] = []
+        lan = self._lan_ips()
+        if any(ip.startswith(TUNNEL_PREFIX + ".") for ip in lan):
+            warnings.append(
+                f"This machine's own network address "
+                f"({', '.join(lan)}) is inside {TUNNEL_NETWORK} — "
+                "the tunnel range may conflict with your local "
+                "network. The pair was still generated; if the "
+                "tunnel misbehaves, this is the first thing to "
+                "check.")
+        if local_endpoint is None and lan:
+            local_endpoint = f"{lan[0]}:{listen_port}"
+        peer_key_line = (peer_public_key or "").strip() \
+            or PUBLIC_KEY_PLACEHOLDER
+        if peer_key_line == PUBLIC_KEY_PLACEHOLDER:
+            warnings.append(
+                "The other machine's public key is not filled in "
+                "yet, so this side cannot complete a handshake. "
+                "Copy it from the other machine's VPN page and use "
+                "'Set peer public key' — public keys are safe to "
+                "share over any channel.")
+        today = time.strftime("%Y-%m-%d")
+
+        local_lines = [
+            f"# SentinelWall device-to-device tunnel — this "
+            f"machine ({label}).",
+            f"# Generated {today}. The private key below is THIS "
+            "machine's own,",
+            "# generated on this machine; it never leaves it.",
+            "[Interface]",
+            f"PrivateKey = {local_private}",
+            f"Address = {local_addr}/24",
+            f"ListenPort = {listen_port}",
+            "",
+            "[Peer]",
+            f"# {peer_label}",
+            f"PublicKey = {peer_key_line}",
+        ]
+        if peer_endpoint:
+            local_lines.append(f"Endpoint = {peer_endpoint}")
+        local_lines += [f"AllowedIPs = {peer_addr}/32",
+                        "PersistentKeepalive = 25", ""]
+        local_text = "\n".join(local_lines)
+        summary = self._store_config_text(
+            name, local_text, require_endpoint=False,
+            audit_action="vpn_peer_pair_generated")
+
+        peer_lines = [
+            f"# SentinelWall device-to-device tunnel — for "
+            f"{peer_label}.",
+            f"# Generated by SentinelWall on {label} ({today}).",
+            "#",
+            "# THIS FILE CONTAINS NO PRIVATE KEY FROM "
+            f"{label.upper()}.",
+            f"# On {peer_label}: open SentinelWall → VPN → "
+            '"Complete a peer',
+            "# configuration”, paste this whole text, and "
+            "SentinelWall inserts",
+            f"# {peer_label}'s OWN private key (generated on "
+            "that machine) in",
+            "# place of the placeholder below. Never send a "
+            "private key",
+            "# through chat, email, or this file.",
+            "#",
+            "# On your home/office network this works as-is once "
+            "both sides",
+            "# are running. From the internet, one side must be "
+            "reachable:",
+            "# a public address or a router port-forward to its "
+            f"UDP port {listen_port},",
+            "# set as the Endpoint below. Without that, an "
+            "internet tunnel",
+            "# cannot start — SentinelWall does not pretend "
+            "otherwise.",
+            "[Interface]",
+            f"PrivateKey = {PRIVATE_KEY_PLACEHOLDER}",
+            f"Address = {peer_addr}/24",
+            f"ListenPort = {listen_port}",
+            "",
+            "[Peer]",
+            f"# {label}",
+            f"PublicKey = {local_public}",
+        ]
+        if local_endpoint:
+            peer_lines.append(f"Endpoint = {local_endpoint}")
+        peer_lines += [f"AllowedIPs = {local_addr}/32",
+                       "PersistentKeepalive = 25", ""]
+        peer_text = "\n".join(peer_lines)
+        peer_path = self.dir / f"{name}.for-peer.txt"
+        peer_path.write_text(peer_text)
+        os.chmod(peer_path, 0o600)
+
+        meta = self._meta()
+        meta.setdefault("peer_pairs", {})[name] = {
+            "peer_name": peer_label,
+            "local_address": local_addr,
+            "peer_address": peer_addr,
+            "listen_port": int(listen_port),
+            "created_at": time.time(),
+            "peer_config_file": peer_path.name,
+        }
+        self._save_meta(meta)
+        return {"ok": True, "name": name, **summary,
+                "peer_name": peer_label,
+                "local_address": local_addr,
+                "peer_address": peer_addr,
+                "local_public_key": local_public,
+                "peer_public_key_known":
+                    peer_key_line != PUBLIC_KEY_PLACEHOLDER,
+                "peer_config_text": peer_text,
+                "warnings": warnings}
+
+    def peer_config_text(self, name: str) -> str | None:
+        """The stored hand-off text for a generated pair (public
+        keys + placeholder only — safe to show again)."""
+        pair = self._meta().get("peer_pairs", {}).get(name)
+        if not pair or not pair.get("peer_config_file"):
+            return None
+        path = self.dir / pair["peer_config_file"]
+        if not path.is_file():
+            return None
+        return path.read_text()
+
+    def complete_peer_config(self, name: str, text: str) -> dict:
+        """Complete a hand-off received from the owner's other
+        machine: substitute THIS machine's own private key for the
+        placeholder and import the result. A hand-off carrying a
+        real (non-placeholder) private key is REFUSED — storing
+        another machine's private key is exactly what the DEC-09
+        design forbids."""
+        if PRIVATE_KEY_PLACEHOLDER not in text:
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.lower().startswith("privatekey"):
+                    value = stripped.partition("=")[2].strip()
+                    if value:
+                        raise ValueError(
+                            "This file already contains a private "
+                            "key that is not the SentinelWall "
+                            "placeholder. SentinelWall will not "
+                            "store another machine's private key. "
+                            "If this is this machine's OWN "
+                            "configuration, use the regular import "
+                            "instead.")
+            raise ValueError(
+                "This text has no SentinelWall placeholder, so it "
+                "is not a device-to-device hand-off. Use the "
+                "regular import for ordinary configurations.")
+        if text.count(PRIVATE_KEY_PLACEHOLDER) != 1:
+            raise ValueError("The placeholder appears more than "
+                             "once — the hand-off text looks "
+                             "damaged; regenerate it on the other "
+                             "machine.")
+        keys = self._ensure_keypair()
+        if not keys["ok"]:
+            return {"ok": False, "reason": keys["reason"]}
+        completed = text.replace(PRIVATE_KEY_PLACEHOLDER,
+                                 self._local_private_key())
+        return self._store_config_text(
+            name, completed, require_endpoint=False,
+            audit_action="vpn_peer_config_completed")
+
+    def set_peer_public_key(self, name: str, public_key: str) -> dict:
+        """Fill in (or replace) the peer public key in a stored
+        configuration — the completion step when a pair was
+        generated before the other machine's key was known."""
+        public_key = (public_key or "").strip()
+        if not _WG_KEY_RE.match(public_key):
+            raise ValueError("That does not look like a WireGuard "
+                             "public key (44 characters, ending "
+                             "with =).")
+        text = self._read_config_text(name)
+        lines = text.splitlines()
+        in_peer = False
+        replaced = False
+        for i, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped.startswith("["):
+                in_peer = stripped.lower() == "[peer]"
+                continue
+            if in_peer and stripped.lower().startswith("publickey"):
+                lines[i] = f"PublicKey = {public_key}"
+                replaced = True
+                break
+        if not replaced:
+            raise ValueError(f"Configuration {name!r} has no peer "
+                             "public key line to replace.")
+        new_text = "\n".join(lines) + "\n"
+        dest = self.dir / f"{name}.conf"
+        tmp = dest.with_suffix(".conf.tmp")
+        tmp.write_text(new_text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, dest)
+        self._audit("vpn_peer_public_key_set", {"name": name})
+        parsed = parse_config(new_text, require_endpoint=False)
+        return {"name": name, **config_summary(parsed)}
+
+    # -- full-tunnel mode (DEC-09) ----------------------------------------------
+    @staticmethod
+    def _rewrite_peer_allowed_ips(text: str, value: str) -> str:
+        lines = text.splitlines()
+        in_peer = False
+        done = False
+        for i, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped.startswith("["):
+                if stripped.lower() == "[peer]" and not done:
+                    in_peer = True
+                    peer_header = i
+                    continue
+                if in_peer:
+                    break
+            if in_peer and stripped.lower().startswith("allowedips"):
+                lines[i] = f"AllowedIPs = {value}"
+                done = True
+                break
+        if not done and in_peer:
+            lines.insert(peer_header + 1, f"AllowedIPs = {value}")
+        return "\n".join(lines) + "\n"
+
+    def tunnel_mode(self, name: str) -> str:
+        """'full' when the configuration routes everything
+        (0.0.0.0/0 present in AllowedIPs), else 'split'."""
+        parsed = parse_config(self._read_config_text(name),
+                              require_endpoint=False)
+        allowed = parsed["peers"][0].get("allowedips", "")
+        return "full" if "0.0.0.0/0" in allowed else "split"
+
+    def set_tunnel_mode(self, name: str, mode: str) -> dict:
+        """Switch a configuration between split-tunnel (its own
+        AllowedIPs) and full-tunnel (0.0.0.0/0 + ::/0) — an
+        explicit, reversible choice. The split value is recorded
+        before the first switch so switching back restores it
+        exactly; a configuration that arrived full-tunnel from
+        elsewhere is never silently rewritten back."""
+        if mode not in ("full", "split"):
+            raise ValueError("Mode must be 'full' or 'split'.")
+        text = self._read_config_text(name)
+        parsed = parse_config(text, require_endpoint=False)
+        current = parsed["peers"][0].get("allowedips", "")
+        meta = self._meta()
+        entry = meta.setdefault("configs", {}).setdefault(name, {})
+        if mode == "full":
+            if "0.0.0.0/0" in current:
+                return {"ok": True, "mode": "full", "changed": False,
+                        "allowed_ips": current}
+            entry.setdefault("split_allowed_ips", current)
+            new_allowed = "0.0.0.0/0, ::/0"
+        else:
+            if "0.0.0.0/0" not in current:
+                return {"ok": True, "mode": "split",
+                        "changed": False, "allowed_ips": current}
+            saved = entry.get("split_allowed_ips")
+            if saved is None:
+                raise ValueError(
+                    "This configuration is in full-tunnel mode, "
+                    "but its original split-tunnel AllowedIPs was "
+                    "not recorded (SentinelWall did not switch "
+                    "it), so the split value cannot be restored "
+                    "automatically. Re-import the configuration "
+                    "to reset it.")
+            new_allowed = saved
+        new_text = self._rewrite_peer_allowed_ips(text, new_allowed)
+        dest = self.dir / f"{name}.conf"
+        tmp = dest.with_suffix(".conf.tmp")
+        tmp.write_text(new_text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, dest)
+        entry["allowed_ips"] = new_allowed
+        self._save_meta(meta)
+        self._audit("vpn_tunnel_mode_set",
+                    {"name": name, "mode": mode})
+        return {"ok": True, "mode": mode, "changed": True,
+                "allowed_ips": new_allowed}

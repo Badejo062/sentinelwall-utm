@@ -107,13 +107,20 @@ def enroll(config, store) -> dict:
     """Enroll (or refresh) this device and persist the record locally."""
     identity = collect_identity(config.data_dir / "fallback-device-id")
     now = time.time()
+    existing = {}
     if config.device_path.exists():
-        existing = json.loads(config.device_path.read_text())
-        token = existing.get("token") or secrets.token_hex(24)
-        enrolled_at = existing.get("enrolled_at", now)
-    else:
-        token = secrets.token_hex(24)
-        enrolled_at = now
+        try:
+            parsed = json.loads(config.device_path.read_text())
+            if isinstance(parsed, dict):
+                existing = parsed
+        except (OSError, json.JSONDecodeError):
+            # A corrupt device.json used to crash enrollment —
+            # and with it every agent run. Treat it as a fresh
+            # enrollment instead; identity is re-collected from
+            # the machine below anyway (DEC-09 hardening).
+            existing = {}
+    token = existing.get("token") or secrets.token_hex(24)
+    enrolled_at = existing.get("enrolled_at", now)
     record = {**identity, "token": token, "enrolled_at": enrolled_at,
               "last_seen": now}
     store.upsert_device(record)

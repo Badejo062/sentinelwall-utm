@@ -34,6 +34,7 @@ from sentinelwall import platform as sw_platform  # noqa: E402
 from sentinelwall.agent import risk_score  # noqa: E402
 from sentinelwall.config import Config  # noqa: E402
 from sentinelwall import firstrun  # noqa: E402
+from sentinelwall import diagnostics as diagnostics_mod  # noqa: E402
 from sentinelwall import compliance as compliance_mod  # noqa: E402
 from sentinelwall import copilot as copilot_mod  # noqa: E402
 from sentinelwall import cowrie as cowrie_mod  # noqa: E402
@@ -59,6 +60,11 @@ from sentinelwall.store import Store  # noqa: E402
 # once, here.
 WATCH = sw_platform.permission_watch()
 ON_WINDOWS = sw_platform.is_windows()
+
+# DEC-09 hardening: a form POST larger than this is not a form.
+# Oversized or malformed Content-Length values get an HTTP error,
+# never an unhandled exception that kills the request thread.
+MAX_POST_BYTES = 2 * 1024 * 1024
 
 
 def av_engine():
@@ -165,7 +171,8 @@ def layout(title: str, body: str, nav: bool = True) -> bytes:
         nav_html = """<nav><a href="/">Dashboard</a><a href="/alerts">Alerts</a>
 <a href="/quarantine">Quarantine</a><a href="/policies">Policies</a>
 <a href="/feeds">Feeds</a><a href="/dns">DNS log</a>
-<a href="/vpn">VPN</a><a href="/antivirus">Antivirus</a>
+<a href="/vpn">VPN</a><a href="/diagnostics">Diagnostics</a>
+<a href="/antivirus">Antivirus</a>
 <a href="/enforcement">Enforcement</a>
 <a href="/honeypot">Honeypot</a><a href="/replay">Replay</a>
 <a href="/copilot">Copilot</a><a href="/scamwatch">Scam watch</a>
@@ -366,7 +373,148 @@ succeeded. Run <code>python -m sentinelwall.agent update-feeds</code>
     return layout("Feeds", body)
 
 
-def page_vpn(msg: str = "", extra: str = "") -> bytes:
+def _display_endpoint(endpoint: str) -> str:
+    """DEC-07: an endpoint that is an IP address is masked like
+    every other address in the app; a hostname is not an
+    identifier and is shown as-is."""
+    if not endpoint:
+        return "—"
+    host, sep, port = endpoint.rpartition(":")
+    candidate = host if sep else endpoint
+    parts = candidate.split(".")
+    if len(parts) == 4 and all(p.isdigit() for p in parts):
+        return mask_ip(candidate) + (f":{port}" if sep else "")
+    return endpoint
+
+
+_STEP_MARKS = {"done": "✓", "current": "→", "todo": "·"}
+
+
+def _setup_checklist_html() -> str:
+    """The guided VPN Setup flow (DEC-09): five steps rendered from
+    the manager's real state machine — never from stored claims."""
+    setup = CTX.vpn.setup_state()
+    items = ""
+    for step in setup["steps"]:
+        mark = _STEP_MARKS.get(step["state"], "·")
+        action = (f"<p class='muted'>{esc(step['action'])}</p>"
+                  if step.get("action") else "")
+        items += (f"<tr><td>{mark}</td><td><strong>"
+                  f"{esc(step['title'])}</strong><br>"
+                  f"{esc(step['detail'])}{action}</td>"
+                  f"<td>{esc(step['state'])}</td></tr>")
+    ac = setup["autoconnect"]
+    ac_state = ("on — the agent attempts one connect at startup "
+                f"for “{ac['config']}”"
+                if ac["enabled"] else "off (the default)")
+    options = "".join(
+        f'<option value="{esc(c["name"])}"'
+        + (" selected" if ac.get("config") == c["name"] else "")
+        + f'>{esc(c["name"])}</option>'
+        for c in CTX.vpn.configs())
+    checked = " checked" if ac["enabled"] else ""
+    return f"""
+<div class="card"><h2>VPN Setup — guided (DEC-09)</h2>
+<table><tr><th></th><th>Step</th><th>State</th></tr>{items}</table>
+<p class="muted">Every state above is read back from this machine
+right now — tools, files, and the live handshake. “Connected” is
+claimed only when the verification step sees a fresh handshake.</p>
+<h3>Auto-connect at login</h3>
+<p>Currently <strong>{esc(ac_state)}</strong>. The agent reads this
+setting once at startup and attempts one connect; if administrator
+rights are needed, the attempt is recorded in the audit log and the
+tunnel stays down — auto-connect never escalates silently.</p>
+<form method="post" action="/vpn/autoconnect">
+<label><input type="checkbox" name="enabled" value="1"{checked}>
+ Connect automatically at login</label>
+<select name="config">{options}</select>
+<button type="submit">Save auto-connect</button></form></div>"""
+
+
+def _peer_pair_html(pair: dict | None) -> str:
+    """Device-to-device generator card (DEC-09). When `pair` is a
+    fresh generation result, its hand-off text is shown in a
+    read-only box: public keys and a placeholder only — there is
+    no private key in it to leak."""
+    result_html = ""
+    if pair is not None:
+        if pair.get("ok"):
+            warnings = "".join(
+                f"<li>{esc(w)}</li>" for w in pair["warnings"])
+            result_html = f"""
+<h3>Hand-off for {esc(pair['peer_name'])} — ready</h3>
+<p>This machine is <strong>{esc(pair['local_address'])}</strong>;
+{esc(pair['peer_name'])} will be
+<strong>{esc(pair['peer_address'])}</strong> on the tunnel
+(10.66.0.0/24). Copy the text below to the other machine (any
+channel — it contains no private key) and complete it there:
+SentinelWall → VPN → “Complete a peer configuration”. This
+machine's public key in the text is safe to share.</p>
+<textarea readonly rows="16" cols="70"
+style="display:block;margin:8px 0">{esc(pair['peer_config_text'])}</textarea>
+{f"<ul>{warnings}</ul>" if warnings else ""}"""
+        else:
+            result_html = (f"<p>Pair not generated: "
+                           f"{esc(pair['reason'])}</p>")
+    return f"""
+<div class="card"><h2>Device-to-device tunnel (DEC-09)</h2>
+<p>Connect two of your own computers — for example this Mac and a
+Windows PC — with no subscription and no third party. Keys are
+generated <strong>on each machine</strong>: the hand-off text
+carries only public keys and a placeholder where the other
+machine's own private key belongs. A private key never crosses.</p>
+<p class="muted">On the same home/office network the tunnel works
+as soon as both sides run. From the internet, one side must be
+reachable — a public address or a router port-forward to its UDP
+listen port, set as that side's Endpoint. Without that, an
+internet tunnel cannot start, and this page says so rather than
+pretending.</p>
+{result_html}
+<form method="post" action="/vpn/peerpair">
+<label for="pp-peer">Other machine's name</label>
+<input type="text" id="pp-peer" name="peer_name"
+ placeholder="Windows PC">
+<label for="pp-key">Other machine's public key (optional — can be
+filled in later)</label>
+<input type="text" id="pp-key" name="peer_public_key"
+ placeholder="shown on the other machine's VPN page">
+<label for="pp-endpoint">Other machine's endpoint (optional,
+host:port)</label>
+<input type="text" id="pp-endpoint" name="peer_endpoint"
+ placeholder="192.168.1.20:51820">
+<label for="pp-local">This machine's endpoint as the other side
+sees it (optional — defaults to this machine's LAN address)</label>
+<input type="text" id="pp-local" name="local_endpoint"
+ placeholder="192.168.1.10:51820">
+<button type="submit">Generate tunnel pair</button></form>
+<h3>Complete a peer configuration</h3>
+<p class="muted">Received a hand-off from your other machine?
+Paste it here — SentinelWall inserts THIS machine's own private
+key in place of the placeholder and imports the result. A file
+carrying a real private key that is not the placeholder is
+refused: this machine never stores another machine's private
+key.</p>
+<form method="post" action="/vpn/peerpair/complete">
+<label for="pc-name">Name</label>
+<input type="text" id="pc-name" name="name" placeholder="mac-studio">
+<label for="pc-text">Hand-off text</label>
+<textarea id="pc-text" name="conf" rows="10" cols="70"
+style="display:block;margin:8px 0"></textarea>
+<button type="submit">Complete and import</button></form>
+<h3>Set a peer public key</h3>
+<p class="muted">For a tunnel generated before the other machine's
+key was known: paste its public key (safe to share) to finish the
+pairing.</p>
+<form method="post" action="/vpn/peerkey">
+<label for="pk-name">Configuration name</label>
+<input type="text" id="pk-name" name="name" placeholder="pair-windows-pc">
+<label for="pk-key">Peer public key</label>
+<input type="text" id="pk-key" name="public_key">
+<button type="submit">Set peer public key</button></form></div>"""
+
+
+def page_vpn(msg: str = "", extra: str = "",
+             pair: dict | None = None) -> bytes:
     admin_note = ADMIN_NOTE_WINDOWS if ON_WINDOWS else ADMIN_NOTE
     status = CTX.vpn.status()
     tools = status["tools"]
@@ -375,15 +523,22 @@ def page_vpn(msg: str = "", extra: str = "") -> bytes:
                  "nothing is simulated in its place")
     rows = ""
     for cfg in status["configs"]:
+        mode = CTX.vpn.tunnel_mode(cfg["name"])
+        other = "split" if mode == "full" else "full"
         rows += f"""
-<tr><td>{esc(cfg['name'])}</td><td>{esc(cfg['endpoint'])}</td>
-<td>{esc(cfg['allowed_ips'])}</td>
+<tr><td>{esc(cfg['name'])}</td>
+<td>{esc(_display_endpoint(cfg['endpoint']))}</td>
+<td>{esc(cfg['allowed_ips'])}</td><td>{esc(mode)} tunnel</td>
 <td><form method="post" action="/vpn/connect" style="display:inline">
 <input type="hidden" name="name" value="{esc(cfg['name'])}">
 <button type="submit">Connect</button></form>
 <form method="post" action="/vpn/disconnect" style="display:inline">
 <input type="hidden" name="name" value="{esc(cfg['name'])}">
 <button type="submit">Disconnect</button></form>
+<form method="post" action="/vpn/mode" style="display:inline">
+<input type="hidden" name="name" value="{esc(cfg['name'])}">
+<input type="hidden" name="mode" value="{other}">
+<button type="submit">Switch to {other} tunnel</button></form>
 <form method="post" action="/vpn/killswitch" style="display:inline">
 <input type="hidden" name="name" value="{esc(cfg['name'])}">
 <input type="text" name="interface" value="wg0" size="6"
@@ -393,13 +548,14 @@ def page_vpn(msg: str = "", extra: str = "") -> bytes:
 <input type="hidden" name="name" value="{esc(cfg['name'])}">
 <button type="submit" class="danger">Remove</button></form></td></tr>"""
     if not rows:
-        rows = ('<tr><td colspan="4">No configurations imported yet. '
-                'Import a WireGuard .conf below.</td></tr>')
+        rows = ('<tr><td colspan="5">No configurations imported yet. '
+                'Import a WireGuard .conf below, or generate a '
+                'device-to-device tunnel.</td></tr>')
     pubkey = status["client_public_key"]
     pubkey_html = (f"<code>{esc(pubkey)}</code>" if pubkey else
                    "none generated yet")
     body = f"""
-<div class="card"><h2>VPN — WireGuard tunnel (DEC-06)</h2>
+<div class="card"><h2>VPN — WireGuard tunnel (DEC-06, DEC-09)</h2>
 <p>{esc(msg)}</p>
 <table>
 <tr><th>WireGuard tools</th><td>{esc(tools_txt)}</td></tr>
@@ -412,10 +568,12 @@ def page_vpn(msg: str = "", extra: str = "") -> bytes:
 <p class="muted">State comes from the machine's real WireGuard
 interfaces (<code>wg show</code>): “connected” is shown only with a
 live interface and a recent handshake. {esc(admin_note)}</p></div>
+{_setup_checklist_html()}
 <div class="card"><h2>Imported configurations</h2>
 <table><tr><th>Name</th><th>Server (endpoint)</th><th>Allowed IPs</th>
-<th>Actions</th></tr>{rows}</table>
+<th>Mode</th><th>Actions</th></tr>{rows}</table>
 {extra}</div>
+{_peer_pair_html(pair)}
 <div class="card"><h2>Import a WireGuard configuration</h2>
 <form method="post" action="/vpn/import">
 <label for="vpn-name">Name</label>
@@ -428,6 +586,60 @@ style="display:block;margin:8px 0"></textarea>
 this app's local data folder with owner-only permissions, is never
 shown back here, and never leaves this machine.</p></div>"""
     return layout("VPN", body)
+
+
+_DIAG_MARKS = {"pass": "✓ pass", "fail": "✗ fail",
+               "not-available": "— not available"}
+
+
+def page_diagnostics(result: dict | None = None) -> bytes:
+    """Diagnostics — "Verify protection" (DEC-09). Renders the
+    record of a run (just-run or the stored last run). No
+    identifiers appear: the device header uses the masked device
+    ID (DEC-07), and check evidence carries states and counts
+    only."""
+    record = result or diagnostics_mod.last_run(CTX.config)
+    device = CTX.device or {}
+    masked_id = mask_device_id(device.get("device_id", ""))
+    if record is None:
+        results_html = ("<p>No diagnostics run yet on this "
+                        "machine. Run one — every check is safe: "
+                        "the test files are temporary and cleaned "
+                        "up, and nothing leaves this machine.</p>")
+        summary_html = ""
+        ran_html = ""
+    else:
+        rows = ""
+        for r in record["results"]:
+            evidence_items = "".join(
+                f"<li>{esc(e)}</li>" for e in r.get("evidence", []))
+            evidence_html = (f"<ul>{evidence_items}</ul>"
+                             if evidence_items else "")
+            rows += (f"<tr><td>{esc(_DIAG_MARKS.get(r['state'], r['state']))}</td>"
+                     f"<td><strong>{esc(r['title'])}</strong><br>"
+                     f"{esc(r['detail'])}{evidence_html}</td></tr>")
+        results_html = (f"<table><tr><th>Result</th><th>Check</th>"
+                        f"</tr>{rows}</table>")
+        summary_html = (f"<p><strong>Plain summary:</strong> "
+                        f"{esc(record['plain_summary'])}</p>")
+        ran_html = (f"<p class='muted'>Last run: "
+                    f"{esc(fmt_ts(record['ran_at']))} on device "
+                    f"{esc(masked_id)}.</p>")
+    body = f"""
+<div class="card"><h2>Diagnostics — verify protection (DEC-09)</h2>
+<p>One button runs live checks of every engine on this machine:
+the DNS sinkhole must sink a test domain, the scanner must catch
+the EICAR standard test file (a harmless published string — it is
+quarantined, verified, and securely deleted), the vault must
+round-trip a file intact, and the VPN must never claim
+“connected” without a fresh handshake. A check that cannot run
+here says “not available” — it never guesses.</p>
+<form method="post" action="/diagnostics/run">
+<button type="submit">Run diagnostics now</button></form>
+{ran_html}
+{summary_html}
+{results_html}</div>"""
+    return layout("Diagnostics", body)
 
 
 def page_antivirus(msg: str = "", scan_results: list | None = None) -> bytes:
@@ -943,6 +1155,7 @@ class Handler(BaseHTTPRequestHandler):
         pages = {"/": page_dashboard, "/alerts": page_alerts,
                  "/quarantine": page_quarantine, "/policies": page_policies,
                  "/feeds": page_feeds, "/dns": page_dns, "/vpn": page_vpn,
+                 "/diagnostics": page_diagnostics,
                  "/antivirus": page_antivirus,
                  "/enforcement": page_enforcement,
                  "/honeypot": page_honeypot,
@@ -957,8 +1170,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length", 0))
-        form = parse_qs(self.rfile.read(length).decode())
+        # DEC-09 hardening: a malformed Content-Length used to raise
+        # out of int() and kill the request with no response at
+        # all; an oversized one would be read into memory whole.
+        # Both now get a clean HTTP error.
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except (TypeError, ValueError):
+            self._send(layout("Bad request",
+                              '<div class="card">Malformed '
+                              'Content-Length.</div>'), 400)
+            return
+        if length < 0 or length > MAX_POST_BYTES:
+            self._send(layout("Request too large",
+                              '<div class="card">That submission is '
+                              'larger than this console accepts.</div>'),
+                       413)
+            return
+        form = parse_qs(self.rfile.read(length).decode(
+            "utf-8", "replace"))
         if path == "/welcome":
             try:
                 CTX.complete_signin(form.get("name", [""])[0],
@@ -999,6 +1229,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/vpn/"):
             self._vpn_post(path, form)
+            return
+        if path == "/diagnostics/run":
+            record = diagnostics_mod.run_diagnostics(CTX.config,
+                                                     CTX.store)
+            self._send(page_diagnostics(record))
             return
         if path == "/antivirus/scan":
             pipeline = ScanPipeline(
@@ -1183,6 +1418,7 @@ class Handler(BaseHTTPRequestHandler):
             iface = form.get("interface", ["wg0"])[0] or "wg0"
             preview = CTX.vpn.kill_switch_preview(name, iface)
             if preview["ok"]:
+                verify = preview.get("verify", {})
                 extra = ("<h3>Kill-switch rules (preview — dry run, "
                          "nothing loaded)</h3><pre>" +
                          esc(preview["rules"]) + "</pre>"
@@ -1190,10 +1426,138 @@ class Handler(BaseHTTPRequestHandler):
                          + esc(preview.get(
                              "note",
                              "Loading rules into pf is an admin step "
-                             "on the Mac install.")) + "</p>")
+                             "on the Mac install.")) + "</p>"
+                         f"<p>Read-back now: <strong>"
+                         f"{esc(verify.get('state', ''))}</strong> — "
+                         f"{esc(verify.get('detail', ''))}</p>"
+                         f"<form method='post' "
+                         f"action='/vpn/killswitch/apply'>"
+                         f"<input type='hidden' name='name' "
+                         f"value='{esc(name)}'>"
+                         f"<input type='hidden' name='interface' "
+                         f"value='{esc(iface)}'>"
+                         f"<button type='submit'>Apply kill switch "
+                         f"(admin step)</button></form>")
                 self._send(page_vpn("", extra))
             else:
                 self._send(page_vpn(preview["reason"]))
+            return
+        if path == "/vpn/killswitch/apply":
+            iface = form.get("interface", ["wg0"])[0] or "wg0"
+            try:
+                result = CTX.vpn.kill_switch_apply(name, iface)
+            except ValueError as exc:
+                self._send(page_vpn(f"Kill switch refused: {exc}"))
+                return
+            if not result["ok"]:
+                self._send(page_vpn(result["reason"]))
+                return
+            verify = result.get("verify", {})
+            if result["applied"]:
+                outcome = ("Kill-switch rules loaded, and the "
+                           "read-back below confirms what pf is "
+                           "actually enforcing.")
+            elif result.get("admin_command"):
+                outcome = ("The rules were not loaded — loading "
+                           "needs administrator rights. Run this "
+                           "exact command in Terminal, then preview "
+                           f"again to verify: "
+                           f"<code>{esc(result['admin_command'])}"
+                           "</code>")
+            else:
+                outcome = esc(result.get("reason", ""))
+            off = ""
+            if not ON_WINDOWS:
+                off = (f"<p class='muted'>To turn the kill switch "
+                       f"off later, reload the policy anchor: "
+                       f"<code>{esc(CTX.vpn.kill_switch_off_command())}"
+                       "</code></p>")
+            extra = ("<h3>Kill-switch apply</h3><pre>" +
+                     esc(result["rules"]) + "</pre>"
+                     f"<p>{outcome}</p>"
+                     f"<p>Verification (read back from pf): "
+                     f"<strong>{esc(verify.get('state', ''))}"
+                     f"</strong> — {esc(verify.get('detail', ''))}"
+                     f"</p>{off}")
+            self._send(page_vpn("", extra))
+            return
+        if path == "/vpn/autoconnect":
+            enabled = form.get("enabled", [""])[0] == "1"
+            try:
+                settings = CTX.vpn.set_autoconnect(
+                    enabled, form.get("config", [""])[0] or None)
+                msg = ("Auto-connect saved: "
+                       + ("on for “" + settings["config"] + "”."
+                          if settings["enabled"] else "off."))
+            except ValueError as exc:
+                msg = f"Auto-connect not saved: {exc}"
+            self._send(page_vpn(msg))
+            return
+        if path == "/vpn/peerpair":
+            port_raw = form.get("listen_port", [""])[0]
+            try:
+                port = int(port_raw) if port_raw else 51820
+                pair = CTX.vpn.generate_peer_pair(
+                    form.get("peer_name", [""])[0],
+                    peer_public_key=form.get(
+                        "peer_public_key", [""])[0] or None,
+                    peer_endpoint=form.get(
+                        "peer_endpoint", [""])[0] or None,
+                    local_endpoint=form.get(
+                        "local_endpoint", [""])[0] or None,
+                    listen_port=port)
+            except ValueError as exc:
+                self._send(page_vpn(f"Tunnel pair refused: {exc}"))
+                return
+            if pair["ok"]:
+                self._send(page_vpn(
+                    f"Tunnel pair “{pair['name']}” generated — the "
+                    "hand-off text is in the device-to-device card "
+                    "below.", pair=pair))
+            else:
+                self._send(page_vpn(
+                    f"Tunnel pair not generated: {pair['reason']}",
+                    pair=pair))
+            return
+        if path == "/vpn/peerpair/complete":
+            try:
+                result = CTX.vpn.complete_peer_config(
+                    name, form.get("conf", [""])[0])
+            except ValueError as exc:
+                self._send(page_vpn(f"Completion refused: {exc}"))
+                return
+            if result.get("ok", True):
+                msg = (f"Peer configuration completed and imported "
+                       f"as {result['name']} — this machine's own "
+                       "private key was inserted locally.")
+            else:
+                msg = (f"Completion did not finish: "
+                       f"{result['reason']}")
+            self._send(page_vpn(msg))
+            return
+        if path == "/vpn/peerkey":
+            try:
+                result = CTX.vpn.set_peer_public_key(
+                    name, form.get("public_key", [""])[0])
+                msg = (f"Peer public key set for {result['name']} — "
+                       "the pair can now handshake once both sides "
+                       "are running.")
+            except ValueError as exc:
+                msg = f"Peer key not set: {exc}"
+            self._send(page_vpn(msg))
+            return
+        if path == "/vpn/mode":
+            try:
+                result = CTX.vpn.set_tunnel_mode(
+                    name, form.get("mode", [""])[0])
+                msg = (f"{name} is now in {result['mode']}-tunnel "
+                       f"mode (AllowedIPs {result['allowed_ips']})."
+                       if result["changed"] else
+                       f"{name} was already in {result['mode']}-"
+                       "tunnel mode.")
+            except ValueError as exc:
+                msg = f"Mode not changed: {exc}"
+            self._send(page_vpn(msg))
             return
         self._send(layout("Not found",
                           '<div class="card">Not found.</div>'), 404)

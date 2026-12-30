@@ -41,6 +41,11 @@ def parse_query(data: bytes) -> tuple[int, str, int] | None:
         offset += 1
         if length == 0:
             break
+        if length > 63:
+            # Not a plain label: a compression pointer (0xC0…) or
+            # garbage. Queries never legitimately carry pointers;
+            # bail out instead of misreading the packet (DEC-09).
+            return None
         if offset + length > len(data):
             return None
         labels.append(data[offset:offset + length].decode("utf-8", "replace"))

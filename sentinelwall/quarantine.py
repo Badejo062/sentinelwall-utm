@@ -56,12 +56,35 @@ class Vault:
 
     # -- manifest --------------------------------------------------------
     def _load(self) -> dict:
-        if self.manifest_path.exists():
-            return json.loads(self.manifest_path.read_text())
-        return {"items": {}}
+        """Load the manifest. A corrupt manifest (torn write, disk
+        error) used to raise on EVERY vault operation — the owner
+        could not even view the vault. Now the damaged file is
+        moved aside (preserved, never deleted) and the vault
+        starts from an empty manifest; the stored files themselves
+        are untouched on disk."""
+        if not self.manifest_path.exists():
+            return {"items": {}}
+        try:
+            data = json.loads(self.manifest_path.read_text())
+            if not isinstance(data, dict) \
+                    or not isinstance(data.get("items"), dict):
+                raise ValueError("manifest has no items table")
+            return data
+        except (OSError, ValueError):
+            aside = self.manifest_path.with_name(
+                f"{MANIFEST_NAME}.corrupt-{int(time.time())}")
+            try:
+                os.replace(self.manifest_path, aside)
+            except OSError:
+                pass
+            return {"items": {}}
 
     def _save(self, manifest: dict) -> None:
-        self.manifest_path.write_text(json.dumps(manifest, indent=2))
+        # Atomic replace, so a crash mid-save cannot tear the
+        # manifest the recovery path above then has to forgive.
+        tmp = self.manifest_path.with_name(MANIFEST_NAME + ".tmp")
+        tmp.write_text(json.dumps(manifest, indent=2))
+        os.replace(tmp, self.manifest_path)
 
     def items(self) -> list[dict]:
         manifest = self._load()

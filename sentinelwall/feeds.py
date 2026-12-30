@@ -24,6 +24,12 @@ import time
 import urllib.request
 from pathlib import Path
 
+# A feed download larger than this is not a feed — it is a bad
+# mirror or an attack on the downloader. Refused before anything
+# is parsed or written (DEC-09 hardening).
+MAX_FEED_BYTES = 64 * 1024 * 1024
+
+
 FEED_SOURCES = {
     "stevenblack": {
         "url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
@@ -124,9 +130,26 @@ class FeedManager:
 
     # -- status ----------------------------------------------------------
     def _status(self) -> dict:
-        if self.status_path.exists():
-            return json.loads(self.status_path.read_text())
-        return {}
+        """Read the status file. A corrupt status file used to
+        raise out of every caller — including the console's page
+        renderers and feed_status() — so one damaged JSON file
+        took the Feeds page down. Now it reads as 'nothing
+        fetched yet', which is the honest fallback (DEC-09)."""
+        if not self.status_path.exists():
+            return {}
+        try:
+            data = json.loads(self.status_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _save_status(self, status: dict) -> None:
+        # Atomic replace, so a crash mid-write cannot leave the
+        # torn file the guard above then has to forgive.
+        tmp = self.status_path.with_name(
+            self.status_path.name + ".tmp")
+        tmp.write_text(json.dumps(status, indent=2))
+        tmp.replace(self.status_path)
 
     def feed_status(self) -> list[dict]:
         """One row per feed: real last-success timestamp or honest
@@ -177,11 +200,21 @@ class FeedManager:
             headers["Auth-Key"] = self.auth_key
         req = urllib.request.Request(url, headers=headers)
         with self._opener(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+            raw = resp.read(MAX_FEED_BYTES + 1)
+        if len(raw) > MAX_FEED_BYTES:
+            raise ValueError(
+                f"Feed download exceeded {MAX_FEED_BYTES} bytes — "
+                "refused before parsing; the stored copy is "
+                "untouched.")
+        return raw.decode("utf-8", errors="replace")
 
     def fetch_feed(self, name: str, timeout: int = 30) -> dict:
         """Fetch one feed. Returns a result dict; on failure the feed's
-        status stays whatever it honestly was before."""
+        status stays whatever it honestly was before. A download that
+        parses to ZERO entries (an error page served with HTTP 200, a
+        format change) is refused the same way fetch_hash_set already
+        refused it: storing it would silently empty the blocklist
+        while the status claimed a fresh fetch (DEC-09)."""
         meta = FEED_SOURCES[name]
         text = self._get(meta["url"], timeout,
                          abuse_ch="abuse.ch" in meta["url"])
@@ -192,10 +225,15 @@ class FeedManager:
             domains, urls = parse_urlhaus_csv(text)
             entries = len(urls)
             dest = self.feeds_dir / "urlhaus.csv"
+        if entries == 0:
+            raise ValueError(
+                "the download parsed to zero entries — an error "
+                "page or a format change; the stored copy is "
+                "untouched")
         dest.write_text(text)
         status = self._status()
         status[name] = {"fetched_at": time.time(), "entries": entries}
-        self.status_path.write_text(json.dumps(status, indent=2))
+        self._save_status(status)
         return {"feed": name, "entries": entries, "ok": True}
 
     def fetch_hash_set(self, timeout: int = 30) -> dict:
@@ -219,7 +257,7 @@ class FeedManager:
         status = self._status()
         status["malwarebazaar_hashes"] = {"fetched_at": time.time(),
                                           "entries": entries}
-        self.status_path.write_text(json.dumps(status, indent=2))
+        self._save_status(status)
         return {"feed": "malwarebazaar_hashes", "entries": entries,
                 "ok": True}
 

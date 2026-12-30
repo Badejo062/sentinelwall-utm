@@ -11,6 +11,7 @@ One database, three kinds of truth:
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -46,10 +47,46 @@ class Store:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
-        self.conn.commit()
+        # Set when __init__ had to move a corrupt database aside;
+        # the recovery is audit-logged below, never silent.
+        self.recovered_from: Path | None = None
+        self.conn = self._open()
+        if self.recovered_from is not None:
+            self.audit("store", "store_recovered_from_corruption",
+                       {"moved_aside": self.recovered_from.name})
+
+    def _open(self) -> sqlite3.Connection:
+        """Connect and create the schema. A corrupt database file
+        (torn write, disk error, a file that is not SQLite at all)
+        used to crash every caller at this executescript; now the
+        corrupt file is moved aside — preserved for inspection,
+        never deleted — and a fresh store takes over."""
+        conn = sqlite3.connect(str(self.db_path),
+                               check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.executescript(SCHEMA)
+            conn.commit()
+            return conn
+        except sqlite3.DatabaseError:
+            conn.close()
+        aside = self.db_path.with_name(
+            f"{self.db_path.name}.corrupt-{int(time.time())}")
+        for suffix in ("", "-wal", "-shm"):
+            candidate = Path(str(self.db_path) + suffix)
+            if candidate.exists():
+                try:
+                    os.replace(candidate,
+                               Path(str(aside) + suffix))
+                except OSError:
+                    pass
+        self.recovered_from = aside
+        conn = sqlite3.connect(str(self.db_path),
+                               check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.executescript(SCHEMA)
+        conn.commit()
+        return conn
 
     # -- devices ---------------------------------------------------------
     def upsert_device(self, dev: dict) -> None:
@@ -109,7 +146,12 @@ class Store:
         out = []
         for r in rows:
             d = dict(r)
-            d["evidence"] = json.loads(d["evidence"] or "[]")
+            try:
+                d["evidence"] = json.loads(d["evidence"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                # Same guard events() already had: one damaged row
+                # must not take the whole alert list down.
+                d["evidence"] = []
             out.append(d)
         return out
 
